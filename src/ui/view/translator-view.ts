@@ -65,8 +65,8 @@ export interface ChinesePluginMarketSettings {
 	/** 已在足迹页查看过的评测；再次编辑后会重新标记为未读。 */
 	journalSeenIds: string[];
 	useMyMemory: boolean;
-	/** 腾讯翻译（免费）通道（transmart.qq.com/api/imt，零配置） */
-	useTransmart: boolean;
+	/** B 站翻译（免费）通道（Index-Translate，免密钥） */
+	useBilibili: boolean;
 	secretId: string;
 	secretKey: string;
 	region: string;
@@ -147,7 +147,7 @@ export interface ChinesePluginMarketSettings {
 	reviewFolder: string;
 	/** 设置页即时机翻：是否启用（钩住 Setting 组件，翻译其他插件设置页文案） */
 	translateSettingsEnabled: boolean;
-	/** 设置页翻译通道：free=腾讯翻译·免费（零配置）；baidu=百度机器翻译（需配置） */
+	/** 设置页翻译通道：free=B 站免费翻译（零配置）；baidu=百度机器翻译（需配置） */
 	translateSettingsProvider: "free" | "baidu";
 	/** 不翻译的插件 ID（逗号/空白分隔），用于个别会回读自身 DOM 文案的插件 */
 	translateSettingsBlacklist: string;
@@ -184,7 +184,7 @@ export interface PluginProfile {
 export const DEFAULT_SETTINGS: ChinesePluginMarketSettings = {
 	journalSeenIds: [],
 	useMyMemory: true,
-	useTransmart: true,
+	useBilibili: true,
 	secretId: "",
 	secretKey: "",
 	region: "ap-guangzhou",

@@ -373,9 +373,9 @@ export class TranslatorSettingTab extends PluginSettingTab {
 				desc: this.t("settings.engineAndAi.desc"),
 				items: [
 					{
-						name: this.t("settings.engine.transmart"),
-						desc: this.t("settings.engine.transmart.desc"),
-						control: { type: "toggle", key: "useTransmart", defaultValue: true },
+						name: this.t("settings.engine.bilibili"),
+						desc: this.t("settings.engine.bilibili.desc"),
+						control: { type: "toggle", key: "useBilibili", defaultValue: true },
 					},
 					{
 						name: this.t("settings.engine.myMemory"),
@@ -1138,8 +1138,8 @@ export class TranslatorSettingTab extends PluginSettingTab {
 		if (key === "useMyMemory") {
 			this.plugin.translator.setUseMyMemory(Boolean(value));
 		}
-		if (key === "useTransmart") {
-			this.plugin.translator.setUseTransmart(Boolean(value));
+		if (key === "useBilibili") {
+			this.plugin.translator.setUseBilibili(Boolean(value));
 		}
 		if (key === "notifyInstalledUpdates") {
 			// 关闭更新提醒时立即清除 ribbon 红点；开启时由下次检测（或打开视图）重算

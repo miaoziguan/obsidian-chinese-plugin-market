@@ -290,7 +290,7 @@ export function refreshCardState(ctx: ViewContext, pluginId: string) {
 /**
  * 计算当前可见窗口在 visibleList 中的索引区间 [start, end)（含上下各 PREFETCH_ROWS 行预取余量）。
  * 只翻译窗口内未译项，避免一次性把整张 5617 列表送翻：
- *   - 省网络请求，且避开 MyMemory/腾讯免费接口的限流（限流反而让可见卡译不出）
+ *   - 省网络请求，且避开 MyMemory/B 站免费接口的限流（限流反而让可见卡译不出）
  *   - 屏外卡片根本没绘制，其 refreshCardTranslation 是空操作，翻译纯浪费
  * 供 renderWindow / fillVisibleWindow（卡片内容懒填充）复用。
  * 退化条件（缺视口 / 列数 / 行高未知）下回退 [0, total)，保证不漏译 / 不空白。

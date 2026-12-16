@@ -111,7 +111,7 @@ const info = (over: Partial<PluginInfo> = {}): PluginInfo =>
 function makeHost(over: Record<string, unknown> = {}) {
 	const baseSettings = {
 		favorites: [] as string[],
-		useTransmart: false,
+		useBilibili: false,
 		secretId: "",
 		secretKey: "",
 		baiduAppId: "",
