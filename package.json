@@ -50,7 +50,8 @@
     "overrides": {
       "adm-zip": "0.6.1",
       "sharp": "file:./stubs/sharp",
-      "onnxruntime-node": "file:./stubs/onnxruntime-node"
+      "onnxruntime-node": "file:./stubs/onnxruntime-node",
+      "protobufjs": "7.6.6"
     }
   }
 }
