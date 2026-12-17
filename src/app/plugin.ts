@@ -2412,7 +2412,7 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		const persistCache: Record<string, (typeof translatorData.cache)[string]> = {};
 		const fingerprintParts: string[] = [];
 		for (const [id, r] of Object.entries(translatorData.cache)) {
-			if (r.source !== "original") {
+			if (r.source !== "original" && !this.translator.deviceTranslations?.owns(r)) {
 				persistCache[id] = r;
 				// 指纹纳入影响落盘内容的关键字段（id/source/译文），捕捉内容变化
 				fingerprintParts.push(id, r.source, r.translatedName, r.translatedDesc);

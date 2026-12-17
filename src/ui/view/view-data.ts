@@ -259,6 +259,7 @@ export async function ensureDataLoaded(ctx: ViewContext) : Promise<boolean> {
 
 			// 懒翻译（产品改进 #9）：首搜只【同步合并离线命中】立即出结果（毫秒级），
 			// 未命中项先给原文兜底渲染，真正的在线翻译推迟到「当前结果集可见时」按需进行。
+			await ctx.translator.loadDeviceTranslations?.(data);
 			const { results: offline } = ctx.translator.mergeOffline(data);
 			ctx.translatedResults = offline;
 			// PERF 插桩汇总：确认首屏真实耗时分布（重点看 waitStats 是否仍吃满）
@@ -364,6 +365,7 @@ export async function ensureDataLoaded(ctx: ViewContext) : Promise<boolean> {
 				ctx.saveTranslatorData();
 				ctx.mergeStatsFromCache();
 				ctx.snapshotInstalled();
+				await ctx.translator.loadDeviceTranslations?.(cachedData);
 				const { results: offline } = ctx.translator.mergeOffline(cachedData);
 				ctx.translatedResults = offline;
 				ctx.saveTranslatorData();
@@ -471,6 +473,7 @@ export async function refreshData(ctx: ViewContext) : Promise<void> {
 
 			ctx.mergeStatsFromCache();
 			ctx.snapshotInstalled();
+			await ctx.translator.loadDeviceTranslations?.(data);
 			const { results: offline } = ctx.translator.mergeOffline(data);
 			ctx.translatedResults = offline;
 			ctx.saveTranslatorData();
