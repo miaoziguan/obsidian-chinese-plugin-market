@@ -24,11 +24,21 @@ interface Entry {
 	result: FreeTranslation;
 }
 
-function matches(row: Entry | undefined, card: PublicCard): row is Entry {
-	const r = row?.result;
-	return card.listIndex != null && !!row && row.id === card.id && row.name === card.name && row.description === card.description &&
-		r?.source === "online" && ["bilibili", "tencent-transmart", "google", "mymemory"].includes(r.provider) &&
-		typeof r.translatedName === "string" && !!r.translatedName.trim() && typeof r.translatedDesc === "string" &&
+/** IndexedDB 的 error 是 DOMException | null，统一包成 Error 再 reject。 */
+function dbError(prefix: string, error: DOMException | null): Error {
+	return error ? new Error(`${prefix}：${error.message}`) : new Error(prefix);
+}
+
+/** 共享库来自本机其他仓库，按 unknown 做完整结构校验后才能当作译文使用。 */
+function matches(row: unknown, card: PublicCard): row is Entry {
+	if (card.listIndex == null || !row || typeof row !== "object") return false;
+	const entry = row as Partial<Entry>;
+	const r = entry.result;
+	return entry.id === card.id && entry.name === card.name && entry.description === card.description &&
+		!!r && typeof r === "object" && r.source === "online" &&
+		["bilibili", "tencent-transmart", "google", "mymemory"].includes(r.provider) &&
+		typeof r.translatedName === "string" && !!r.translatedName.trim() &&
+		typeof r.translatedDesc === "string" &&
 		(!card.description.trim() || !!r.translatedDesc.trim());
 }
 
@@ -43,7 +53,7 @@ function openDatabase(): Promise<IDBDatabase> {
 		request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "id" });
 		request.onerror = () => {
 			window.clearTimeout(timer);
-			reject(request.error);
+			reject(dbError("打开设备翻译缓存失败", request.error));
 		};
 		request.onsuccess = () => {
 			window.clearTimeout(timer);
@@ -65,7 +75,7 @@ async function transact<T>(mode: IDBTransactionMode, action: (store: IDBObjectSt
 			const tx = db.transaction(STORE, mode);
 			const request = action(tx.objectStore(STORE));
 			tx.oncomplete = () => resolve(request.result);
-			tx.onabort = () => reject(tx.error);
+			tx.onabort = () => reject(dbError("设备翻译缓存事务中止", tx.error));
 		});
 	} finally {
 		db.close();
@@ -106,7 +116,7 @@ export class DeviceTranslations {
 						if (!card) continue;
 						const get = store.get(key);
 						get.onsuccess = () => {
-							const row: Entry | undefined = get.result;
+							const row: unknown = get.result;
 							if (matches(row, card)) hits.set(key, this.remember(row));
 						};
 					}
@@ -124,7 +134,7 @@ export class DeviceTranslations {
 		const run = async () => {
 			started = true;
 			try {
-				const row: Entry | undefined = await transact("readonly", store => store.get(card.id));
+				const row: unknown = await transact<unknown>("readonly", store => store.get(card.id));
 				if (matches(row, card)) return this.remember(row);
 			} catch { return translate(); }
 
