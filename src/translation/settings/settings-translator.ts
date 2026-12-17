@@ -3,7 +3,7 @@
  *
  * 目标：翻译其他插件设置页的文案（设置项名称、描述、控件标签/占位符/下拉选项按钮文字）。
  * 路线：钩住 Obsidian 的 `Setting` 组件与常用控件组件的原型方法，在渲染时拦截每个字符串，
- * 用本插件已有的翻译引擎（腾讯翻译·免费 / 百度）即时翻译，而非维护逐插件词典
+ * 用本插件已有的翻译引擎（B 站免费翻译 / 百度）即时翻译，而非维护逐插件词典
  * （i18n-plus 的众包词典路线对长描述、动态生成的设置页覆盖率为零，不适合）。
  *
  * 设计要点：
@@ -189,8 +189,8 @@ export class SettingsTranslator {
 		const inflight = this.pending.get(text);
 		if (inflight) return inflight;
 		const cfg = this.getConfig();
-		const providers: Array<"tencent-transmart" | "baidu"> =
-			cfg.provider === "baidu" ? ["baidu"] : ["tencent-transmart", "baidu"];
+		const providers: Array<"free" | "baidu"> =
+			cfg.provider === "baidu" ? ["baidu"] : ["free", "baidu"];
 		const p = (async () => {
 			try {
 				for (const prov of providers) {
@@ -213,13 +213,7 @@ export class SettingsTranslator {
 		return p;
 	}
 
-	/**
-	 * 批量翻译（DOM 通道专用）：一次译一整块文案，命中缓存的串直接返回。
-	 *
-	 * 性能关键：设置页首屏常有上百条文案，若逐条走「detect + translate」两次往返，
-	 * 免费通道要 30 秒以上才翻完一屏。这里整块一次请求（见 Translator.translateTextSegments），
-	 * 块内未译出的再逐条兜底，最后仍译不出的留给下一个通道，全部失败才判失败。
-	 */
+	/** DOM 批量翻译：命中缓存的串不外发。仅把失败的条目交给下一通道。 */
 	private async translateBatchTexts(texts: string[]): Promise<Map<string, string>> {
 		const out = new Map<string, string>();
 		const miss: string[] = [];
@@ -231,8 +225,8 @@ export class SettingsTranslator {
 		if (miss.length === 0) return out;
 
 		const cfg = this.getConfig();
-		const providers: Array<"tencent-transmart" | "baidu"> =
-			cfg.provider === "baidu" ? ["baidu"] : ["tencent-transmart", "baidu"];
+		const providers: Array<"free" | "baidu"> =
+			cfg.provider === "baidu" ? ["baidu"] : ["free", "baidu"];
 		let remaining = miss;
 		for (const prov of providers) {
 			if (remaining.length === 0) break;

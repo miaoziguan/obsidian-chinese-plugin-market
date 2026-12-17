@@ -1403,8 +1403,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		if (["bulk", "online", "ai"].includes(legacyData.sourceFilter ?? "")) {
 			legacyData.sourceFilter = "translated";
 		}
-		// 收藏筛选改为会话级（不持久化），字段已从 settings 移除：
-		// 旧版残留的 favoriteFilter（boolean 或枚举）随 Object.assign 丢弃，不再迁移
+		// 旧版关闭了免费腾讯通道的用户，升级后不自动启用新的免费通道。
+		if (typeof data.useBilibili !== "boolean") data.useBilibili = data.useTransmart !== false;
+		delete data.useTransmart;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
 		// 已装插件管理：旧数据缺字段/子字段不全时统一规范化，
 		// 同时切断对 DEFAULT_SETTINGS.manage 的浅合并共享引用（否则改动会污染默认常量）。
@@ -1417,6 +1418,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		}
 		// 设置页即时机翻：用户开启则挂载钩子并载入缓存
 		if (this.settings.translateSettingsEnabled) {
+			// 设置页钩子可能先于异步缓存加载触发；先应用用户的免费通道偏好。
+			this.translator.setUseBilibili(this.settings.useBilibili);
+			this.translator.setUseMyMemory(this.settings.useMyMemory);
 			this.ensureSettingsTranslator();
 			this.settingsTranslator!.loadCache(this.settings.settingsTranslateCache);
 			this.settingsTranslator!.enable();
@@ -2105,7 +2109,7 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 			});
 		}
 		this.translator.setUseMyMemory(this.settings.useMyMemory);
-		this.translator.setUseTransmart(this.settings.useTransmart);
+		this.translator.setUseBilibili(this.settings.useBilibili);
 		// 同步百度机器翻译配置（需 appid + 密钥齐备才启用，否则留空走其它来源）
 		if (this.settings.baiduAppId && this.settings.baiduKey) {
 			this.translator.setBaiduConfig({

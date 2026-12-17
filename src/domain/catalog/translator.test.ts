@@ -634,7 +634,7 @@ describe("Translator · persistSystemTranslation 落库沉淀", () => {
 
 // ─────────────────────────────────────────────────────────────
 // 追加用例：补齐此前未覆盖的大批纯状态/配置/委托方法（setApiConfig/setBaiduConfig/
-// setUseMyMemory/setUseTransmart/setAIConfig/setSelfHostedTranslators/getAllPluginTags/
+// setUseMyMemory/setUseBilibili/setAIConfig/setSelfHostedTranslators/getAllPluginTags/
 // pluginsRev/getCategorySchemaVersion/aiDict/getter+setter/recordCoverage/getCoverageTrend/
 // hasAnyTranslation/getInsight/setInsight/clearCache/getCacheSize/clearAIDict/getAIDictSize/
 // enqueueOnlineTM/TM 采纳与脏/移除标记/getVectorIndex/setVectorIndex/hasAI/
@@ -665,12 +665,12 @@ describe("Translator · 状态/配置/向量/对比 补齐", () => {
 		expect(t.baiduConfig).toBeNull();
 	});
 
-	it("setUseMyMemory / setUseTransmart：透传到 translatorConfig", () => {
+	it("setUseMyMemory / setUseBilibili：透传到 translatorConfig", () => {
 		const t = new Translator();
 		t.setUseMyMemory(false);
 		expect(t.translatorConfig.useMyMemory).toBe(false);
-		t.setUseTransmart(false);
-		expect(t.translatorConfig.useTransmart).toBe(false);
+		t.setUseBilibili(false);
+		expect(t.translatorConfig.useBilibili).toBe(false);
 	});
 
 	it("setAIConfig：trim apiKey、兜底非空 baseURL/model；null 时清空", () => {
@@ -895,24 +895,53 @@ describe("Translator · 翻译管线补全", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("translateTextSegment：tencent-transmart 可用 → 返回译文", async () => {
+	it("卡片优先使用 B 站并缓存，失败后仅对漏项使用 Google", async () => {
 		const t = new Translator();
-		vi.spyOn(t.transmartClient, "isAvailable").mockReturnValue(true);
-		vi.spyOn(t.transmartClient, "translateSegment").mockResolvedValue("译文段");
-		expect(await t.translateTextSegment("hello", "tencent-transmart")).toBe("译文段");
+		const plugin = { id: "timeline", name: "Timeline", description: "Build timelines.", author: "" };
+		const row = { source: "online", translatedName: "时间线", translatedDesc: "构建时间线。" } as const;
+		const bili = vi.spyOn(t.bilibiliClient, "translate")
+			.mockResolvedValueOnce({ ...row, provider: "bilibili" }).mockResolvedValue(null);
+		const google = vi.spyOn(t.googleClient, "translate").mockResolvedValue({ ...row, provider: "google" });
+		expect((await t.translatePlugin(plugin)).provider).toBe("bilibili");
+		expect((await t.translatePlugin(plugin)).provider).toBe("bilibili");
+		expect(bili).toHaveBeenCalledTimes(1);
+		expect(google).not.toHaveBeenCalled();
+		expect((await t.translatePlugin({ ...plugin, id: "other" })).provider).toBe("google");
+		expect(google).toHaveBeenCalledTimes(1);
 	});
 
-	it("translateTextSegment：tencent-transmart 不可用 → null", async () => {
+	it("设置页批量仅回退失败项，拒绝破坏占位符的后备译文", async () => {
 		const t = new Translator();
-		vi.spyOn(t.transmartClient, "isAvailable").mockReturnValue(false);
-		expect(await t.translateTextSegment("hello", "tencent-transmart")).toBeNull();
+		vi.spyOn(t.bilibiliClient, "translateSegments").mockResolvedValue(["保存", null, "关闭"]);
+		const google = vi.spyOn(t.googleClient, "translateText").mockResolvedValue("加载");
+		const memory = vi.spyOn(t.myMemory, "translateText").mockResolvedValue(null);
+		expect(await t.translateTextSegments(["Save", "Load {name}", "Close"], "free"))
+			.toEqual(["保存", null, "关闭"]);
+		expect(google.mock.calls).toEqual([["Load {name}"]]);
+		expect(memory.mock.calls).toEqual([["Load {name}"]]);
 	});
 
-	it("translateTextSegment：tencent-transmart 抛错 → catch 返回 null", async () => {
+	it("translateTextSegment：free 可用 → 返回译文", async () => {
 		const t = new Translator();
-		vi.spyOn(t.transmartClient, "isAvailable").mockReturnValue(true);
-		vi.spyOn(t.transmartClient, "translateSegment").mockRejectedValue(new Error("boom"));
-		expect(await t.translateTextSegment("hello", "tencent-transmart")).toBeNull();
+		vi.spyOn(t.bilibiliClient, "isAvailable").mockReturnValue(true);
+		vi.spyOn(t.bilibiliClient, "translateSegment").mockResolvedValue("译文段");
+		expect(await t.translateTextSegment("hello", "free")).toBe("译文段");
+	});
+
+	it("关闭免费通道时不把设置文案发送到后备服务", async () => {
+		const t = new Translator();
+		t.setUseBilibili(false);
+		const google = vi.spyOn(t.googleClient, "translateText");
+		expect(await t.translateTextSegment("hello", "free")).toBeNull();
+		expect(google).not.toHaveBeenCalled();
+	});
+
+	it("B 站失败时依次尝试 Google、MyMemory", async () => {
+		const t = new Translator();
+		vi.spyOn(t.bilibiliClient, "translateSegment").mockResolvedValue(null);
+		vi.spyOn(t.googleClient, "translateText").mockResolvedValue("hello");
+		vi.spyOn(t.myMemory, "translateText").mockResolvedValue({ translatedName: "你好", translatedDesc: "", match: 1 });
+		expect(await t.translateTextSegment("hello", "free")).toBe("你好");
 	});
 
 	it("translateTextSegment：baidu 配置齐备且可用 → 返回译文", async () => {
@@ -944,21 +973,20 @@ describe("Translator · 翻译管线补全", () => {
 
 	it("translateTextSegments：空数组 → []", async () => {
 		const t = new Translator();
-		expect(await t.translateTextSegments([], "tencent-transmart")).toEqual([]);
+		expect(await t.translateTextSegments([], "free")).toEqual([]);
 	});
 
-	it("translateTextSegments：tencent-transmart 批量命中 → 直接返回整块", async () => {
+	it("translateTextSegments：free 批量命中 → 直接返回整块", async () => {
 		const t = new Translator();
-		vi.spyOn(t.transmartClient, "isAvailable").mockReturnValue(true);
-		vi.spyOn(t.transmartClient, "translateSegments").mockResolvedValue(["a", "b"]);
-		expect(await t.translateTextSegments(["x", "y"], "tencent-transmart")).toEqual(["a", "b"]);
+		vi.spyOn(t.bilibiliClient, "isAvailable").mockReturnValue(true);
+		vi.spyOn(t.bilibiliClient, "translateSegments").mockResolvedValue(["a", "b"]);
+		expect(await t.translateTextSegments(["x", "y"], "free")).toEqual(["a", "b"]);
 	});
 
-	it("translateTextSegments：tencent-transmart 不可用 → 降级逐条（均 null）", async () => {
+	it("translateTextSegments：free 不可用 → 降级逐条（均 null）", async () => {
 		const t = new Translator();
-		vi.spyOn(t.transmartClient, "isAvailable").mockReturnValue(false);
-		vi.spyOn(t, "translateTextSegment" as never).mockResolvedValue(null);
-		expect(await t.translateTextSegments(["x", "y"], "tencent-transmart")).toEqual([null, null]);
+		t.setUseBilibili(false);
+		expect(await t.translateTextSegments(["x", "y"], "free")).toEqual([null, null]);
 	});
 
 	it("translateBatch：全部命中缓存（source≠original）→ 直接产出 + onProgress 计满", async () => {
