@@ -42,7 +42,7 @@ function makeTranslator() {
 		loadData: vi.fn(),
 		setApiConfig: vi.fn(),
 		setUseMyMemory: vi.fn(),
-		setUseTransmart: vi.fn(),
+		setUseBilibili: vi.fn(),
 		setBaiduConfig: vi.fn(),
 		setSelfHostedTranslators: vi.fn(),
 		setAIConfig: vi.fn(),
@@ -61,7 +61,7 @@ function makePlugin(extra: Record<string, unknown> = {}) {
 			secretKey: "skey",
 			region: "ap-gz",
 			useMyMemory: false,
-			useTransmart: false,
+			useBilibili: false,
 			baiduAppId: "bapp",
 			baiduKey: "bkey",
 			selfHostedTranslators: [] as unknown[],
@@ -96,7 +96,7 @@ describe("loadTranslatorData：译名装载 + 翻译源配置同步", () => {
 		expect(t.loadData).toHaveBeenCalled();
 		expect(t.setApiConfig).toHaveBeenCalledWith({ secretId: "sid", secretKey: "skey", region: "ap-gz" });
 		expect(t.setUseMyMemory).toHaveBeenCalledWith(false);
-		expect(t.setUseTransmart).toHaveBeenCalledWith(false);
+		expect(t.setUseBilibili).toHaveBeenCalledWith(false);
 		expect(t.setBaiduConfig).toHaveBeenCalledWith({ appId: "bapp", key: "bkey" });
 		expect(t.setSelfHostedTranslators).toHaveBeenCalledWith([]);
 		expect(t.setAIConfig).toHaveBeenCalled();
@@ -118,7 +118,7 @@ describe("loadTranslatorData：译名装载 + 翻译源配置同步", () => {
 			settings: {
 				profiles: [] as PluginProfile[],
 				secretId: "", secretKey: "", baiduAppId: "", baiduKey: "",
-				useMyMemory: false, useTransmart: false, selfHostedTranslators: [],
+				useMyMemory: false, useBilibili: false, selfHostedTranslators: [],
 				aiSearchEnabled: false, aiSearchBaseURL: "", aiSearchApiKey: "", aiSearchModel: "",
 				embeddingSource: "local",
 			} as Record<string, unknown>,

@@ -54,10 +54,10 @@ function cacheReadme(url: string, md: string): void {
 	README_CACHE.set(url, md);
 }
 
-/** 详情页 README 可用的翻译通道（显式选择，失败不降级） */
-export type ReadmeChannel = "tencent-transmart" | "tencent" | "baidu" | "macos";
+/** 详情页 README 可用的翻译通道（免费通道自动回退，其余通道按用户选择翻译） */
+export type ReadmeChannel = "free" | "tencent" | "baidu" | "macos";
 
-/** 腾讯翻译（免费）/腾讯云单次请求的安全上限（与 transmart.qq.com 实测一致） */
+/** B 站翻译（免费）/腾讯云单次请求的安全上限 */
 const README_SEGMENT_LIMIT = 500;
 
 /** 长文本软分段：优先在换行处切断，避免把 markdown 段落/结构拦腰截断 */
@@ -68,8 +68,9 @@ function splitSegments(text: string, limit: number): string[] {
 	while (start < text.length) {
 		let end = Math.min(start + limit, text.length);
 		if (end < text.length) {
-			const nl = text.lastIndexOf("\n", end);
+			const nl = text.lastIndexOf("\n", end - 1);
 			if (nl > start) end = nl + 1;
+			else if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
 		}
 		out.push(text.substring(start, end));
 		start = end;
@@ -583,7 +584,7 @@ export class PluginDetailDrawer {
 	/**
 	 * 详情页 README 翻译按钮：按当前通道把 README 原文 Markdown 整篇翻译成中文，
 	 * 就地替换 README 区渲染（不与自动翻译链耦合；再次点击可在译文/原文间切换）。
-	 * 通道分发：macOS → 系统快捷指令；腾讯免费/腾讯云 → 按 ~500 字符分段串行翻译。
+	 * 通道分发：macOS → 系统快捷指令；B 站免费/腾讯云 → 按 ~500 字符分段串行翻译。
 	 */
 	private async sysTranslate(btn: HTMLElement): Promise<void> {
 		if (!this.drawerEl || btn.classList.contains("pt-detail-btn--loading")) return;
@@ -705,20 +706,21 @@ export class PluginDetailDrawer {
 		}
 	}
 
-	/** 详情页 README 可用的翻译通道（按可用性：腾讯免费开关 / 腾讯云密钥 / 百度 appid+key / macOS 桌面端） */
+	/** 详情页 README 可用的翻译通道（按可用性：B 站免费开关 / 腾讯云密钥 / 百度 appid+key / macOS 桌面端） */
 	private availableReadmeChannels(): ReadmeChannel[] {
 		const list: ReadmeChannel[] = [];
-		if (this.plugin.settings.useTransmart) list.push("tencent-transmart");
+		if (this.plugin.settings.useBilibili) list.push("free");
 		if (this.plugin.settings.secretId && this.plugin.settings.secretKey) list.push("tencent");
 		if (this.plugin.settings.baiduAppId && this.plugin.settings.baiduKey) list.push("baidu");
 		if (isMacOS()) list.push("macos");
 		return list;
 	}
 
-	/** 当前 README 翻译通道：会话内显式选择优先，否则默认（腾讯免费 > 腾讯云 > 百度 > macOS） */
+	/** 当前 README 翻译通道：会话内显式选择优先，否则默认（B 站免费 > 腾讯云 > 百度 > macOS） */
 	private getCurrentReadmeChannel(): ReadmeChannel | null {
-		if (this.readmeChannel) return this.readmeChannel;
-		return this.availableReadmeChannels()[0] ?? null;
+		const channels = this.availableReadmeChannels();
+		if (this.readmeChannel && channels.includes(this.readmeChannel)) return this.readmeChannel;
+		return channels[0] ?? null;
 	}
 
 	/** 通道显示名 */
@@ -726,16 +728,16 @@ export class PluginDetailDrawer {
 		if (ch === "macos") return this.t("channel.macos");
 		if (ch === "tencent") return this.t("channel.tencent");
 		if (ch === "baidu") return this.t("channel.baidu");
-		return this.t("channel.tencentTransmart");
+		return this.t("channel.free");
 	}
 
 	/**
-	 * 腾讯免费 / 腾讯云单文本块翻译：按 ~500 字符软分段后串行调用所选通道，
+	 * B 站免费 / 腾讯云单文本块翻译：按 ~500 字符软分段后串行调用所选通道，
 	 * 失败段保留原文继续。单块内部进度无需回调——外层（sysTranslate）按块上报进度。
 	 */
 	private async translateReadmeSegments(
 		text: string,
-		channel: "tencent-transmart" | "tencent" | "baidu"
+		channel: "free" | "tencent" | "baidu"
 	): Promise<string | null> {
 		if (!text) return "";
 		const segments = splitSegments(text, README_SEGMENT_LIMIT);
@@ -1189,7 +1191,7 @@ export class PluginDetailDrawer {
 		});
 
 		// README 翻译入口：「当前通道名 ▼」——主按钮点击按当前通道翻译 README（再点返回原文），
-		// ▼ 展开通道下拉切换（跨平台：默认腾讯翻译（免费）；macOS 桌面额外提供「系统翻译」）。
+		// ▼ 展开通道下拉切换（跨平台：默认B 站翻译（免费）；macOS 桌面额外提供「系统翻译」）。
 		// 常量于 README 标题行、与「了解功能」并排，控制的是下方 README 区，空间邻近。
 		const channels = this.availableReadmeChannels();
 		const translateWrap = readmeHeader.createDiv({ cls: "pt-detail-readme-translate" });
@@ -1205,7 +1207,7 @@ export class PluginDetailDrawer {
 		this.readmeSysBtnEl = sysBtn;
 		this.updateChannelBtn();
 		if (channels.length === 0) {
-			// 无任何可用通道（腾讯免费关 + 无腾讯云密钥 + 非 macOS）：按钮禁用，仅作提示
+			// 无任何可用通道（B 站免费关 + 无腾讯云密钥 + 非 macOS）：按钮禁用，仅作提示
 			sysBtn.disabled = true;
 		} else {
 			sysBtn.addEventListener("click", () => {

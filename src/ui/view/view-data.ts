@@ -861,7 +861,7 @@ export async function aiTranslateAllPending(ctx: ViewContext) {
 
 		const s = ctx.settings;
 		// 不再强制要求 AI Key：有 Key 时优先用 AI 翻译，未配置则自动降级到
-		// Google/MyMemory/腾讯免费引擎混合翻译（底层 translatePluginOnce 按优先级链处理）。
+		// B 站/Google/MyMemory 免费引擎混合翻译（底层 translatePluginOnce 按优先级链处理）。
 		if (ctx.aiTranslateRunning) {
 			logger.debug("[Chinese Plugin Market] 智能混合翻译：正在运行中，跳过本次点击");
 			return;

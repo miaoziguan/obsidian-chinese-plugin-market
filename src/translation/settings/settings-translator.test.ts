@@ -344,7 +344,7 @@ describe("translateText provider 链 / 去重 / 异常", () => {
 	it("provider=free：首个通道返回 null → 兜底 baidu", async () => {
 		const { st, translator } = mkCtx({ seg: (_t, p) => (p === "baidu" ? "译文" : null) });
 		expect(await priv(st, "translateText", "Enable")).toBe("译文");
-		expect(translator.translateTextSegment.mock.calls.map((c) => c[1])).toEqual(["tencent-transmart", "baidu"]);
+		expect(translator.translateTextSegment.mock.calls.map((c) => c[1])).toEqual(["free", "baidu"]);
 		expect(st.exportCache()).toEqual({ Enable: "译文" });
 	});
 
@@ -413,7 +413,7 @@ describe("translateBatchTexts 批量翻译", () => {
 			segs: (ts, p) => (p === "baidu" ? ts.map(() => "补译") : ts.map((t) => (t === "a" ? null : t))),
 		});
 		const out = (await priv(st, "translateBatchTexts", ["a", "b"])) as Map<string, string>;
-		expect(translator.translateTextSegments.mock.calls.map((c) => c[1])).toEqual(["tencent-transmart", "baidu"]);
+		expect(translator.translateTextSegments.mock.calls.map((c) => c[1])).toEqual(["free", "baidu"]);
 		expect(out.get("a")).toBe("补译");
 		expect(out.get("b")).toBe("补译");
 	});
@@ -427,7 +427,7 @@ describe("translateBatchTexts 批量翻译", () => {
 
 	it("批量引擎抛错 → logger.warn + continue 到下一通道", async () => {
 		const { st } = mkCtx({ segs: (_ts, p) => {
-			if (p === "tencent-transmart") throw new Error("net");
+			if (p === "free") throw new Error("net");
 			return ["译"];
 		} });
 		const out = (await priv(st, "translateBatchTexts", ["a"])) as Map<string, string>;

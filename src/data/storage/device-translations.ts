@@ -11,7 +11,8 @@ export interface PublicCard {
 
 export interface FreeTranslation {
 	source: "online";
-	provider: "tencent-transmart" | "google" | "mymemory";
+	/** tencent-transmart 仅用于兼容旧缓存；新译文由 bilibili / google / mymemory 产生。 */
+	provider: "bilibili" | "tencent-transmart" | "google" | "mymemory";
 	translatedName: string;
 	translatedDesc: string;
 }
@@ -26,7 +27,7 @@ interface Entry {
 function matches(row: Entry | undefined, card: PublicCard): row is Entry {
 	const r = row?.result;
 	return card.listIndex != null && !!row && row.id === card.id && row.name === card.name && row.description === card.description &&
-		r?.source === "online" && ["tencent-transmart", "google", "mymemory"].includes(r.provider) &&
+		r?.source === "online" && ["bilibili", "tencent-transmart", "google", "mymemory"].includes(r.provider) &&
 		typeof r.translatedName === "string" && !!r.translatedName.trim() && typeof r.translatedDesc === "string" &&
 		(!card.description.trim() || !!r.translatedDesc.trim());
 }

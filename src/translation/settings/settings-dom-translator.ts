@@ -16,9 +16,7 @@
  *   既避免 XSS，也不破坏 React 的 DOM 结构（React 依赖节点身份做 diff）。
  * - 防自激 + 防回退：写入会触发 characterData mutation。用 WeakMap 记「原文→译文」，
  *   回调识别自己的写入并忽略；若发现框架重渲染把文案打回原文，则把译文贴回去。
- * - 快：文案按 MAX_BLOCK_ITEMS 条 / MAX_BLOCK_CHARS 字符切成块，一块一次请求（免费通道保留
- *   换行行数，实测 20 条 ≈ 1.4s，而逐条「detect + translate」要 9s），块级并发 + 每块译完即
- *   写入，用户看到的是从上到下快速刷出中文，而不是等全部翻完一次性跳变。
+ * - 以文本块为单位分批提交，按原序号回填译文。具体请求的大小由翻译引擎控制。
  * - 限流：单轮最多 MAX_TEXTS_PER_SCAN 条、并发 BLOCK_CONCURRENCY 个块，翻不完的下一轮继续，
  *   避免首屏几百条瞬时打爆免费通道。
  * - 幂等：译文含中文，下次扫描被 shouldSkip 拦下；翻译失败的串累计到 MAX_FAIL_RETRIES 后
@@ -39,7 +37,7 @@ const MAX_NODES_PER_SCAN = 400;
 const MAX_TEXTS_PER_SCAN = 300;
 /** 单个批量块的条数上限（与下面的字符上限共同约束，先到先切） */
 const MAX_BLOCK_ITEMS = 40;
-/** 单个批量块的字符上限：实测 2000 字符仍严格保留行数，留 100 余量 */
+/** 单次交给翻译引擎的文本块字符上限 */
 const MAX_BLOCK_CHARS = 1900;
 /** 批量块的并发数 */
 const BLOCK_CONCURRENCY = 4;

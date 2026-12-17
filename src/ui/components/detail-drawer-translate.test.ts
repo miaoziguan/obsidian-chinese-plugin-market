@@ -74,7 +74,7 @@ const info = (over: Partial<PluginInfo> = {}): PluginInfo =>
 function makeHost(over: Record<string, unknown> = {}) {
 	const baseSettings = {
 		favorites: [] as string[],
-		useTransmart: false,
+		useBilibili: false,
 		secretId: "",
 		secretKey: "",
 		baiduAppId: "",
@@ -170,7 +170,7 @@ describe("sysTranslate 守卫与通道解析", () => {
 	});
 
 	it("无可用通道 → 提示无通道，不发起翻译", async () => {
-		// 默认 settings：useTransmart=false、无密钥、非 macOS → 无通道
+		// 默认 settings：useBilibili=false、无密钥、非 macOS → 无通道
 		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }) });
 		const host = opts.plugin as unknown as { translator: { translateTextSegment: ReturnType<typeof vi.fn> } };
 		const btn = makeBtn();
@@ -183,7 +183,7 @@ describe("sysTranslate 守卫与通道解析", () => {
 	});
 
 	it("已翻译状态再点 → 切回原文，不重新翻译", async () => {
-		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useTransmart: true } }) as never });
+		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useBilibili: true } }) as never });
 		const host = opts.plugin as unknown as { translator: { translateTextSegment: ReturnType<typeof vi.fn> } };
 		const btn = makeBtn();
 		const raw = "# Hello";
@@ -202,14 +202,14 @@ describe("sysTranslate 守卫与通道解析", () => {
 			expect.stringContaining("u/p"),
 			expect.anything(),
 		);
-		// 按钮文案回退为通道名（tencent-transmart）
-		expect(btn.querySelector(".pt-detail-btn-label")!.textContent).toBe("channel.tencentTransmart");
+		// 按钮文案回退为通道名（free）
+		expect(btn.querySelector(".pt-detail-btn-label")!.textContent).toBe("channel.free");
 	});
 });
 
 describe("sysTranslate 成功与降级路径", () => {
-	it("腾讯免费通道：文本块翻译后拼回并渲染，按钮切到「返回原文」", async () => {
-		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useTransmart: true } }) as never });
+	it("B 站免费通道：文本块翻译后拼回并渲染，按钮切到「返回原文」", async () => {
+		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useBilibili: true } }) as never });
 		const host = opts.plugin as unknown as { translator: { translateTextSegment: ReturnType<typeof vi.fn> } };
 		const btn = makeBtn();
 		const raw = "# Hello\n\nSome text to translate.";
@@ -219,7 +219,7 @@ describe("sysTranslate 成功与降级路径", () => {
 		await call(drawer, "sysTranslate", btn);
 		expect((drawer as unknown as { readmeTranslated: boolean }).readmeTranslated).toBe(true);
 		// 整篇作为单文本块交给翻译通道
-		expect(host.translator.translateTextSegment).toHaveBeenCalledWith(raw, "tencent-transmart");
+		expect(host.translator.translateTextSegment).toHaveBeenCalledWith(raw, "free");
 		// 翻译结果包含译文前缀
 		expect(MarkdownRenderer.render).toHaveBeenCalledWith(
 			opts.app,
@@ -235,7 +235,7 @@ describe("sysTranslate 成功与降级路径", () => {
 	});
 
 	it("整篇都是结构块（无可译文本）→ 按原文渲染完成，不算失败", async () => {
-		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useTransmart: true } }) as never });
+		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useBilibili: true } }) as never });
 		const host = opts.plugin as unknown as { translator: { translateTextSegment: ReturnType<typeof vi.fn> } };
 		const btn = makeBtn();
 		const raw = "![img](x.png)";
@@ -256,7 +256,7 @@ describe("sysTranslate 成功与降级路径", () => {
 	});
 
 	it("全部文本块翻译失败 → 提示整体失败，不写回译文", async () => {
-		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useTransmart: true } }) as never });
+		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useBilibili: true } }) as never });
 		const host = opts.plugin as unknown as { translator: { translateTextSegment: ReturnType<typeof vi.fn> } };
 		host.translator.translateTextSegment = vi.fn(async (s: string) => s); // 原文回显 = 失败
 		const btn = makeBtn();
@@ -271,7 +271,7 @@ describe("sysTranslate 成功与降级路径", () => {
 	});
 
 	it("部分文本块失败 → 已译段保留、提示部分失败（含失败段数）", async () => {
-		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useTransmart: true } }) as never });
+		const { drawer, opts } = makeDrawer({ info: info({ repo: "u/p" }), plugin: makeHost({ settings: { useBilibili: true } }) as never });
 		const host = opts.plugin as unknown as { translator: { translateTextSegment: ReturnType<typeof vi.fn> } };
 		// 第一个块成功，第二个块原文回显（失败）
 		host.translator.translateTextSegment = vi.fn(async (s: string) => (s.includes("FAIL") ? s : `译:${s}`));

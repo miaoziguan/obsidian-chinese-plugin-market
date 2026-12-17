@@ -35,7 +35,7 @@ const call = <T,>(d: PluginDetailDrawer, m: string, ...args: never[]): T =>
 
 const makeDrawer = (overrides: Record<string, unknown> = {}) => {
 	const settings = {
-		useTransmart: true,
+		useBilibili: true,
 		secretId: "id",
 		secretKey: "key",
 		baiduAppId: "aid",
@@ -80,19 +80,19 @@ describe("PluginDetailDrawer · 可独立调用的纯方法（不触发完整 DO
 		expect((drawer as unknown as { currentPluginId: string }).currentPluginId).toBe("x");
 	});
 
-	it("availableReadmeChannels：全开 → [transmart, tencent, baidu]", () => {
+	it("availableReadmeChannels：全开 → [bilibili, tencent, baidu]", () => {
 		const { drawer } = makeDrawer();
 		expect(call<ReadmeChannel[]>(drawer, "availableReadmeChannels")).toEqual([
-			"tencent-transmart",
+			"free",
 			"tencent",
 			"baidu",
 		]);
 	});
 
-	it("availableReadmeChannels：关闭 useTransmart → 不含 tencent-transmart", () => {
-		const { drawer } = makeDrawer({ settings: { useTransmart: false } });
+	it("availableReadmeChannels：关闭 useBilibili → 不含 free", () => {
+		const { drawer } = makeDrawer({ settings: { useBilibili: false } });
 		const r = call<ReadmeChannel[]>(drawer, "availableReadmeChannels");
-		expect(r).not.toContain("tencent-transmart");
+		expect(r).not.toContain("free");
 		expect(r).toContain("tencent");
 	});
 
@@ -114,7 +114,7 @@ describe("PluginDetailDrawer · 可独立调用的纯方法（不触发完整 DO
 
 	it("getCurrentReadmeChannel：未显式选择 → 首个可用通道", () => {
 		const { drawer } = makeDrawer();
-		expect(call<ReadmeChannel | null>(drawer, "getCurrentReadmeChannel")).toBe("tencent-transmart");
+		expect(call<ReadmeChannel | null>(drawer, "getCurrentReadmeChannel")).toBe("free");
 	});
 
 	it("getCurrentReadmeChannel：已显式选择 → 返回所选", () => {
@@ -125,7 +125,7 @@ describe("PluginDetailDrawer · 可独立调用的纯方法（不触发完整 DO
 
 	it("readmeChannelLabel：各通道返回非空字符串", () => {
 		const { drawer } = makeDrawer();
-		const labels = (["tencent-transmart", "tencent", "baidu", "macos"] as ReadmeChannel[]).map((c) =>
+		const labels = (["free", "tencent", "baidu", "macos"] as ReadmeChannel[]).map((c) =>
 			call<string>(drawer, "readmeChannelLabel", c as never),
 		);
 		expect(labels.every((l) => typeof l === "string" && l.length > 0)).toBe(true);

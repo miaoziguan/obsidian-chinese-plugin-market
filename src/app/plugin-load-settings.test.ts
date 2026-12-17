@@ -114,3 +114,18 @@ describe("loadSettings：旧版数据迁移大方法（1356-1470）", () => {
 		expect((plugin as AnyPlugin).settings.embeddingSource).toBe("local");
 	});
 });
+
+describe("免费翻译开关迁移", () => {
+	it.each([
+		[{}, true],
+		[{ useTransmart: false }, false],
+		[{ useTransmart: true }, true],
+		[{ useTransmart: true, useBilibili: false }, false],
+		[{ useTransmart: false, useBilibili: true }, true],
+	] as const)("迁移 %j", async (stored, enabled) => {
+		const plugin = makePlugin();
+		await (plugin as AnyPlugin).loadSettings({ ...stored });
+		expect(plugin.settings.useBilibili).toBe(enabled);
+		expect(plugin.settings).not.toHaveProperty("useTransmart");
+	});
+});

@@ -99,7 +99,7 @@ const info = (over: Partial<PluginInfo> = {}): PluginInfo =>
 
 const baseSettings = {
 	favorites: [] as string[],
-	useTransmart: false,
+	useBilibili: false,
 	secretId: "",
 	secretKey: "",
 	baiduAppId: "",
@@ -349,8 +349,8 @@ describe("README 翻译通道按钮", () => {
 		expect(sysBtn!.disabled).toBe(true);
 	});
 
-	it("开启腾讯免费通道时按钮可用", () => {
-		const { drawer, drawerEl } = makeDrawer({ plugin: makeHost({ settings: { useTransmart: true } }) });
+	it("开启B 站免费通道时按钮可用", () => {
+		const { drawer, drawerEl } = makeDrawer({ plugin: makeHost({ settings: { useBilibili: true } }) });
 		run(drawer);
 		const sysBtn = drawerEl.querySelector<HTMLButtonElement>(".pt-detail-btn--sys-translate");
 		expect(sysBtn!.disabled).toBe(false);

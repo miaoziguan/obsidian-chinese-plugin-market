@@ -20,7 +20,7 @@ import {
 } from "@translation/api/api";
 import { BaiduTranslateClient, type BaiduApiConfig } from "@translation/api/baidu";
 import { buildSelfHostedTranslators, type SelfHostedTranslator } from "@translation/api/self-hosted";
-import { TransmartClient } from "@translation/api/transmart";
+import { BilibiliClient, validTranslation } from "@translation/api/bilibili";
 import { AISearcher } from "@domain/search/ai";
 import type { SearchTimingSnapshot } from "@domain/search/search-timing";
 import type { SearchMatchDiagnostics, SearchMatchDiagnosticsSnapshot } from "@domain/search/query-intent";
@@ -75,7 +75,7 @@ export interface TranslateResult {
 	/** 翻译来源标记 */
 	source: "custom" | "bulk" | "online" | "ai" | "original";
 	/** online 来源的具体供应商（用于 TM 入队置信度分层；旧缓存无此字段按未知处理） */
-	provider?: "tencent" | "mymemory" | "google" | "deeplx" | "libretranslate" | "macos" | "tencent-transmart" | "baidu";
+	provider?: "tencent" | "mymemory" | "google" | "deeplx" | "libretranslate" | "macos" | "tencent-transmart" | "bilibili" | "baidu";
 }
 
 export interface AISearchConfig {
@@ -154,8 +154,8 @@ export interface TranslatorConfig {
 	apiConfig: TencentApiConfig | null;
 	aiConfig: AISearchConfig | null;
 	useMyMemory: boolean;
-	/** 腾讯翻译（免费）通道（transmart.qq.com/api/imt，零配置） */
-	useTransmart: boolean;
+	/** B 站翻译（免费）通道（Index-Translate，免密钥） */
+	useBilibili: boolean;
 }
 
 // ──────── 主类 ────────
@@ -218,7 +218,7 @@ export class Translator {
 	apiConfig: TencentApiConfig | null = null;
 	baiduConfig: BaiduApiConfig | null = null;
 	aiConfig: AISearchConfig | null = null;
-	translatorConfig: TranslatorConfig = { apiConfig: null, aiConfig: null, useMyMemory: true, useTransmart: true };
+	translatorConfig: TranslatorConfig = { apiConfig: null, aiConfig: null, useMyMemory: true, useBilibili: true };
 
 	// 标签服务
 	tagService: PluginTagService;
@@ -229,7 +229,7 @@ export class Translator {
 	readonly myMemory: MyMemoryClient;
 	readonly tencentClient: TencentClient;
 	readonly googleClient: GoogleClient;
-	readonly transmartClient: TransmartClient;
+	readonly bilibiliClient: BilibiliClient;
 	readonly llm: LLMClient;
 	readonly aiSearcher: AISearcher;
 	readonly baiduClient: BaiduTranslateClient;
@@ -244,7 +244,7 @@ export class Translator {
 		this.myMemory = new MyMemoryClient();
 		this.tencentClient = new TencentClient();
 		this.googleClient = new GoogleClient();
-		this.transmartClient = new TransmartClient();
+		this.bilibiliClient = new BilibiliClient();
 		this.baiduClient = new BaiduTranslateClient();
 		this.llm = new LLMClient({
 			baseURL: "",
@@ -290,9 +290,9 @@ export class Translator {
 		this.translatorConfig.useMyMemory = enabled;
 	}
 
-	setUseTransmart(enabled: boolean) {
-		this.transmartClient.setEnabled(enabled);
-		this.translatorConfig.useTransmart = enabled;
+	setUseBilibili(enabled: boolean) {
+		this.bilibiliClient.setEnabled(enabled);
+		this.translatorConfig.useBilibili = enabled;
 	}
 
 	setAIConfig(config: AISearchConfig | null) {
@@ -535,18 +535,18 @@ export class Translator {
 	// ══════════════════════════════════════════════════
 
 	/**
-	 * online 供应商（MyMemory / Tencent / Google / 自托管 / 腾讯翻译免费）译文入队置信度分层：
-	 * 腾讯 0.6；DeepLX（自托管，质量≈DeepL）0.55；腾讯翻译（免费）0.55；Google 非官方接口 0.5；
+	 * online 供应商（MyMemory / Tencent / Google / 自托管 / B 站免费翻译）译文入队置信度分层：
+	 * 腾讯 0.6；DeepLX（自托管，质量≈DeepL）0.55；B 站翻译（免费）0.55；Google 非官方接口 0.5；
 	 * LibreTranslate（自托管开源）0.48；MyMemory 社区记忆库噪声较大 0.4；
 	 * 旧缓存无 provider 字段时按未知处理，0.5。
 	 */
 	private onlineConfidence(
-		provider?: "tencent" | "mymemory" | "google" | "deeplx" | "libretranslate" | "macos" | "tencent-transmart" | "baidu"
+		provider?: TranslateResult["provider"]
 	): number {
 		if (provider === "tencent") return 0.6;
 		if (provider === "baidu") return 0.6;
 		if (provider === "deeplx") return 0.55;
-		if (provider === "tencent-transmart") return 0.55;
+		if (provider === "bilibili" || provider === "tencent-transmart") return 0.55;
 		if (provider === "macos") return 0.52;
 		if (provider === "google") return 0.5;
 		if (provider === "libretranslate") return 0.48;
@@ -729,10 +729,7 @@ export class Translator {
 	 * layer 2 - TM 已采纳可信层（tmApproved，含 vault 沉淀的批量/AI/人工译文）
 	 * layer 3 - 个人 AI 固化资产（aiDict，clearCache 不清）
 	 * layer 4 - AI 翻译（callAITranslate → LLM，成功即固化进 layer 3）
-	 * layer 5 - Google 非官方免费接口（零配置，质量优于 MyMemory）
-	 * layer 6 - 腾讯翻译（免费）（transmart.qq.com，零配置、无配额）
-	 * layer 7 - MyMemory 免费 API
-	 * layer 8 - 腾讯云翻译（需 secretId+secretKey）
+	 * 后续依次为自托管、百度、B 站、Google、MyMemory、腾讯云。
 	 * 兜底   - 原文返回（source="original"）
 	 */
 	async translatePlugin(plugin: PluginInfo, opts?: { skipAI?: boolean }): Promise<TranslateResult> {
@@ -805,7 +802,7 @@ export class Translator {
 			}
 		}
 
-		// 第五层：百度机器翻译（通用翻译 API，需 appid+key，质量与腾讯云同档、优于免费 transmart/google）
+		// 第五层：百度机器翻译（通用翻译 API，需 appid+key，质量与腾讯云同档、优于免费 bilibili/google）
 		if (this.baiduConfig?.appId && this.baiduConfig?.key && this.baiduClient.isAvailable()) {
 			try {
 				const [translatedName, translatedDesc] = await Promise.all([
@@ -823,10 +820,12 @@ export class Translator {
 
 		// 公共卡片只共享免费机翻。自定义服务、AI 和个人翻译记忆留在各自仓库。
 		const free = await this.deviceTranslations.resolve(plugin, async (): Promise<FreeTranslation | null> => {
-			const row = await this.transmartClient.translate(plugin)
+			// B 站翻译（免费，免密钥）→ Google → MyMemory；useBilibili 关闭时客户端自动跳过。
+			const row = await this.bilibiliClient.translate(plugin)
 				?? await this.googleClient.translate(plugin)
 				?? await this.myMemory.translate(plugin);
-			if (!row || (row.provider !== "tencent-transmart" && row.provider !== "google" && row.provider !== "mymemory")) return null;
+			if (!row || (row.provider !== "bilibili" && row.provider !== "tencent-transmart" &&
+				row.provider !== "google" && row.provider !== "mymemory")) return null;
 			return { source: "online", provider: row.provider, translatedName: row.translatedName, translatedDesc: row.translatedDesc };
 		});
 		if (free) {
@@ -863,23 +862,27 @@ export class Translator {
 		return result;
 	}
 
-	/**
-	 * 详情页 README 分段翻译入口：按用户显式选择的通道译单段文本（失败不降级，返回 null 由调用方保留原文段）。
-	 * 输入是长文本片段而非插件对象，用于 README 等富文本。
-	 * 支持："tencent-transmart"（腾讯翻译·免费）/ "tencent"（腾讯云翻译，需密钥）/ "baidu"（百度机器翻译，需 appid+key）。
-	 */
+	/** 免费通道只对失败的片段使用后备服务，避免截断或重复提交成功译文。 */
+	private async freeSegment(text: string, primary: string | null): Promise<string | null> {
+		if (!this.translatorConfig.useBilibili) return null;
+		const usable = (v: string | null): v is string =>
+			validTranslation(text, v) && v.trim().toLowerCase() !== text.trim().toLowerCase();
+		if (usable(primary)) return primary;
+		if (text.length > 500 || !text.trim()) return null;
+		const google = await this.googleClient.translateText(text);
+		if (usable(google)) return google;
+		const memory = await this.myMemory.translateText(text);
+		const result = memory?.translatedName ?? null;
+		return usable(result) ? result : null;
+	}
+
+	/** README 与设置页共用免费通道。用户指定的百度、腾讯云只走相应服务。 */
 	async translateTextSegment(
 		text: string,
-		provider: "tencent-transmart" | "tencent" | "baidu"
+		provider: "free" | "tencent" | "baidu"
 	): Promise<string | null> {
-		if (provider === "tencent-transmart") {
-			if (!this.transmartClient.isAvailable()) return null;
-			try {
-				return await this.transmartClient.translateSegment(text);
-			} catch (e: unknown) {
-				logger.warn("[Chinese Plugin Market] 腾讯翻译（免费）README 分段失败:", e);
-				return null;
-			}
+		if (provider === "free") {
+			return this.freeSegment(text, await this.bilibiliClient.translateSegment(text));
 		}
 		if (provider === "baidu") {
 			if (!(this.baiduConfig?.appId && this.baiduConfig?.key)) return null;
@@ -900,23 +903,17 @@ export class Translator {
 		}
 	}
 
-	/**
-	 * 批量翻译短文本（设置页 DOM 通道专用）：优先一个请求译完一整块，块级失败再降级逐条。
-	 *
-	 * 与逐条 translateTextSegment 的区别：免费通道支持换行拼块（见 TransmartClient.translateSegments），
-	 * 能把「一屏几十条设置项文案」的网络往返从 2N 次压到 1 次；百度 / 腾讯云通道不支持该约定，
-	 * 走逐条并发。返回数组与 texts 等长，未译出的位置为 null（由调用方保留原文）。
-	 */
+	/** 按原索引回填，单个失败不会打乱其他设置项与译文的对应关系。 */
 	async translateTextSegments(
 		texts: string[],
-		provider: "tencent-transmart" | "baidu"
+		provider: "free" | "baidu"
 	): Promise<Array<string | null>> {
 		if (texts.length === 0) return [];
-		if (provider === "tencent-transmart" && this.transmartClient.isAvailable()) {
-			const batch = await this.transmartClient.translateSegments(texts);
-			if (batch) return batch;
+		if (provider === "free") {
+			const batch = await this.bilibiliClient.translateSegments(texts);
+			return mapWithConcurrency(texts, 3, (text, i) => this.freeSegment(text, batch[i]));
 		}
-		return Promise.all(texts.map((t) => this.translateTextSegment(t, provider)));
+		return mapWithConcurrency(texts, 3, text => this.translateTextSegment(text, provider));
 	}
 
 	/**

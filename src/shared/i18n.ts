@@ -108,21 +108,21 @@ export const STRINGS = {
 	"version.pin.done": { zh: "已将 {name} 固定到 v{version}" },
 	"version.unpin.done": { zh: "已将 {name} 改为保持最新" },
 	"version.refresh": { zh: "刷新" },
-	// 智能混合翻译（AI 优先，失败自动降级 Google/MyMemory/腾讯免费引擎）
+	// 智能混合翻译（AI 优先，失败自动降级 B 站/Google/MyMemory 免费引擎）
 	"action.aiTranslate": { zh: "智能混合翻译" },
 	"action.aiTranslate.disabled": { zh: "智能混合翻译（未配置）" },
 	// 翻译通道名（详情页 README 翻译按钮/标签）
-	"channel.tencentTransmart": { zh: "腾讯翻译（免费）" },
+	"channel.free": { zh: "免费翻译（B 站优先）" },
 	"channel.tencent": { zh: "腾讯云翻译" },
 	"channel.baidu": { zh: "百度机器翻译" },
 	"channel.macos": { zh: "macOS 系统翻译" },
-	"ai.translate.guide": { zh: "配置 AI 搜索 API Key 后优先用 AI 翻译，未配置则自动使用 Google/MyMemory/腾讯免费引擎混合翻译" },
+	"ai.translate.guide": { zh: "配置 AI 搜索 API Key 后优先用 AI 翻译，未配置则自动使用 B 站/Google/MyMemory 免费引擎混合翻译" },
 	"ai.translate.progress": { zh: "混合翻译中 {done}/{total}" },
 	"ai.translate.done": { zh: "已用混合翻译 {n} 个插件" },
 	"ai.translate.running": { zh: "混合翻译进行中…" },
 	"ai.translate.rerun": { zh: "正在「未翻译」筛选态，点击重新翻译" },
 	"ai.translate.hint": { zh: "还有 {n} 个插件未翻译，点击智能混合翻译" },
-	"ai.translate.free": { zh: "未配置 AI，将使用 Google/MyMemory/腾讯免费引擎混合翻译" },
+	"ai.translate.free": { zh: "未配置 AI，将使用 B 站/Google/MyMemory 免费引擎混合翻译" },
 	"ai.translate.none": { zh: "当前列表内所有插件均已翻译" },
 	// 刷新后的「新增插件翻译增量」提示（本地集合 diff，无需网络）
 	"refresh.newPlugins": { zh: "本次新增 {n} 个插件" },
@@ -539,9 +539,9 @@ export const STRINGS = {
 	"settings.embedding.mobileWarn": { zh: "移动端提示：本地模型需下载约 26MB WASM 运行时并加载模型权重，可能占用大量内存、拖慢 Obsidian，弱网下首次加载也较慢。推荐使用「关键词」或「API 向量」模式。" },
 	"settings.embedding.mobileLocalNotice": { zh: "移动端本地模型可能占用大量内存，如遇卡顿请切回关键词或 API。" },
 	// 翻译引擎
-	"settings.engine.transmart": { zh: "启用腾讯翻译（免费）" },
-	"settings.engine.transmart.desc": {
-		zh: "零配置免费、无需密钥（transmart.qq.com 接口），默认开启；检测到中文源自动跳过。注意：该接口为非官方逆向接口，依赖腾讯 Transmart 扩展同源实现，可能随时变更或失效，届时自动降级到其它翻译通道。",
+	"settings.engine.bilibili": { zh: "启用 B 站翻译（免费）" },
+	"settings.engine.bilibili.desc": {
+		zh: "通过哔哩哔哩 Index-Translate 在线翻译插件名称、描述和选中的 README 文本，无需密钥。失败时尝试 Google 和已启用的 MyMemory。关闭后，卡片仍可使用其他翻译源。",
 	},
 	"settings.engine.myMemory": { zh: "启用 MyMemory 免费翻译" },
 	"settings.engine.myMemory.desc": {
@@ -596,8 +596,8 @@ export const STRINGS = {
 	"settings.translateSettings.enable": { zh: "启用设置页翻译" },
 	"settings.translateSettings.enable.desc": { zh: "打开任意插件设置页时，自动翻译其英文文案为中文（含 Copilot 等 React 自绘设置页）。关闭后重新打开设置页即恢复原文。" },
 	"settings.translateSettings.provider": { zh: "翻译通道" },
-	"settings.translateSettings.provider.desc": { zh: "免费通道零配置；百度需先在「翻译引擎」中配置 APP ID 与密钥。" },
-	"settings.translateSettings.provider.free": { zh: "腾讯翻译·免费（零配置）" },
+	"settings.translateSettings.provider.desc": { zh: "免费模式会将设置文案发送至 B 站，失败时依次尝试 Google、已启用的 MyMemory 和已配置的百度。选择百度时仅使用百度。" },
+	"settings.translateSettings.provider.free": { zh: "免费自动翻译（B 站优先）" },
 	"settings.translateSettings.provider.baidu": { zh: "百度机器翻译（需配置）" },
 	"settings.translateSettings.blacklist": { zh: "不翻译的插件 ID" },
 	"settings.translateSettings.blacklist.desc": { zh: "逗号或空格分隔的插件 ID，这些插件的设置页保持原文（个别会读取自身 DOM 文案的插件可能需要加入）。" },

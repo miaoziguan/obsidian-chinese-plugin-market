@@ -41,4 +41,36 @@ describe("设备翻译缓存的降级", () => {
 		await expect(new DeviceTranslations().resolve(card, translate)).rejects.toThrow("timeout");
 		expect(translate).toHaveBeenCalledOnce();
 	});
+
+	it("B 站免费译文可命中共享缓存，不再重复请求翻译服务", async () => {
+		const cached = { source: "online", provider: "bilibili", translatedName: "示例", translatedDesc: "测试" } as const;
+		const row = { id: card.id, name: card.name, description: card.description, result: cached };
+		let tx: { oncomplete?: () => void; objectStore: () => unknown };
+		const store = {
+			get: () => {
+				const request = { result: row };
+				queueMicrotask(() => tx.oncomplete?.());
+				return request;
+			},
+		};
+		const db = {
+			close: () => {},
+			transaction: () => {
+				tx = { objectStore: () => store };
+				return tx;
+			},
+		};
+		const open = vi.fn(() => {
+			const request = { result: db } as unknown as IDBOpenDBRequest;
+			queueMicrotask(() => request.onsuccess?.(new Event("success")));
+			return request;
+		});
+		vi.stubGlobal("indexedDB", { open });
+		vi.stubGlobal("navigator", {});
+		const translate = vi.fn(async () => result);
+		const translations = new DeviceTranslations();
+		expect(await translations.resolve(card, translate)).toBe(cached);
+		expect(translate).not.toHaveBeenCalled();
+		expect(translations.owns(cached)).toBe(true);
+	});
 });

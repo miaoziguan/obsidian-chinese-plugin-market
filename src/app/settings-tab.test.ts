@@ -133,7 +133,7 @@ function makePlugin(overrides: Record<string, unknown> = {}) {
 		setApiConfig: vi.fn(),
 		setSelfHostedTranslators: vi.fn(),
 		setUseMyMemory: vi.fn(),
-		setUseTransmart: vi.fn(),
+		setUseBilibili: vi.fn(),
 		getCacheSize: vi.fn(() => 0),
 		getAIDictSize: vi.fn(() => 0),
 		clearCache: vi.fn(),
@@ -508,12 +508,12 @@ describe("setControlValue 副作用联动", () => {
 		});
 	});
 
-	it("切换 MyMemory / Transmart 开关会同步翻译引擎", async () => {
+	it("切换 MyMemory / Bilibili 开关会同步翻译引擎", async () => {
 		const { tab, plugin } = makeTab();
 		await tab.setControlValue("useMyMemory", true);
 		expect(plugin.translator.setUseMyMemory).toHaveBeenCalledWith(true);
-		await tab.setControlValue("useTransmart", false);
-		expect(plugin.translator.setUseTransmart).toHaveBeenCalledWith(false);
+		await tab.setControlValue("useBilibili", false);
+		expect(plugin.translator.setUseBilibili).toHaveBeenCalledWith(false);
 	});
 });
 
