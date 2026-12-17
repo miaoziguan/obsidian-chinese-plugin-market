@@ -29,6 +29,7 @@ import { PluginTagService, type PluginTag } from "@domain/catalog/plugin-tags";
 import { type TMEntry } from "@translation/memory/translation-memory";
 import { TMDirtyTracker } from "@translation/memory/tm-dirty";
 import type { CompareItem } from "@domain/compare/plugin-insight";
+import { DeviceTranslations, type FreeTranslation } from "@data/storage/device-translations";
 import { InsightCache, type InsightEntry } from "@data/storage/insight-cache";
 import { AiAssetStore, type DictEntry } from "@data/storage/ai-asset-store";
 
@@ -162,6 +163,32 @@ export interface TranslatorConfig {
 export class Translator {
 	// ── 状态管理 ──
 	cache: Record<string, TranslateResult> = {};
+	readonly deviceTranslations = new DeviceTranslations();
+
+	private cached(p: PluginInfo): TranslateResult | undefined {
+		const existing = this.cache[p.id];
+		if (existing && this.deviceTranslations.stale(p, existing)) {
+			delete this.cache[p.id];
+			return undefined;
+		}
+		return existing;
+	}
+
+	/** 在搜索索引构建前复用公共译文，保留当前仓库译名和已采纳词条。 */
+	async loadDeviceTranslations(plugins: PluginInfo[]): Promise<void> {
+		const missing = (p: PluginInfo) => {
+			const row = this.cached(p);
+			return p.listIndex != null && (!row || row.source === "original") &&
+				!this.tmApproved[p.id] && !this.aiAssetStore.get(p.id);
+		};
+		const candidates = plugins.filter(missing);
+		const hits = await this.deviceTranslations.lookup(candidates);
+		for (const p of candidates) {
+			const hit = hits.get(p.id);
+			if (hit && missing(p)) this.cache[p.id] = hit;
+		}
+	}
+
 	/** 进行中的翻译 Promise（按插件 id 去重）：并发场景下同一插件只真正翻译一次，
 	 *  其余调用复用同一次结果，避免重复烧 token / 重复打 API。完成或失败后自动移除。 */
 	private inFlight = new Map<string, Promise<TranslateResult>>();
@@ -534,7 +561,7 @@ export class Translator {
 	 */
 	enqueueOnlineTM(pluginId: string): boolean {
 		const c = this.cache[pluginId];
-		if (!c || c.source !== "online") return false;
+		if (!c || c.source !== "online" || this.deviceTranslations.owns(c)) return false;
 		if (this.tmApproved[pluginId]) return false;
 		const confidence = this.onlineConfidence(c.provider);
 		this.tmApproved[pluginId] = {
@@ -708,7 +735,7 @@ export class Translator {
 	async translatePlugin(plugin: PluginInfo, opts?: { skipAI?: boolean }): Promise<TranslateResult> {
 		// 第一层：缓存（original 兜底不算命中，允许后续重试真正翻译，
 		// 与 translateBatchIncremental / translateSubset 的跳过条件一致）
-		if (this.cache[plugin.id] && this.cache[plugin.id].source !== "original") {
+		if (this.cached(plugin) && this.cache[plugin.id].source !== "original") {
 			return this.cache[plugin.id];
 		}
 
@@ -791,31 +818,20 @@ export class Translator {
 			}
 		}
 
-		// 第六层：B 站翻译（免费）（Index-Translate，免密钥）。
-		// useBilibili 关闭时 isAvailable() 返回 false，本层直接跳过。
-		const bilibiliResult = await this.bilibiliClient.translate(plugin);
-		if (bilibiliResult) {
-			this.cache[plugin.id] = bilibiliResult;
+		// 公共卡片只共享免费机翻。自定义服务、AI 和个人翻译记忆留在各自仓库。
+		const free = await this.deviceTranslations.resolve(plugin, async (): Promise<FreeTranslation | null> => {
+			// B 站翻译（免费，免密钥）→ Google → MyMemory；useBilibili 关闭时客户端自动跳过。
+			const row = await this.bilibiliClient.translate(plugin)
+				?? await this.googleClient.translate(plugin)
+				?? await this.myMemory.translate(plugin);
+			if (!row || (row.provider !== "bilibili" && row.provider !== "tencent-transmart" &&
+				row.provider !== "google" && row.provider !== "mymemory")) return null;
+			return { source: "online", provider: row.provider, translatedName: row.translatedName, translatedDesc: row.translatedDesc };
+		});
+		if (free) {
+			this.cache[plugin.id] = free;
 			this.enqueueOnlineTM(plugin.id);
-			return bilibiliResult;
-		}
-
-		// 随后尝试 Google 非官方翻译接口（零配置免费，质量优于 MyMemory 社区库）
-		const googleResult = await this.googleClient.translate(plugin);
-		if (googleResult) {
-			this.cache[plugin.id] = googleResult;
-			// 自动机翻译文也投入审核队列（与 AI 翻译一致），供后续人工审核/采纳
-			this.enqueueOnlineTM(plugin.id);
-			return googleResult;
-		}
-
-		// 第七层：MyMemory 免费 API
-		const myResult = await this.myMemory.translate(plugin);
-		if (myResult) {
-			this.cache[plugin.id] = myResult;
-			// 自动机翻译文也投入审核队列（与 AI 翻译一致），供后续人工审核/采纳
-			this.enqueueOnlineTM(plugin.id);
-			return myResult;
+			return free;
 		}
 
 		// 第八层：腾讯云翻译（熔断器开路期间跳过，走原文兜底）
@@ -919,7 +935,7 @@ export class Translator {
 		const needOnline: PluginInfo[] = [];
 		for (const plugin of plugins) {
 			// original 兜底不算缓存命中：否则一次失败后会话内永不重试
-			if (this.cache[plugin.id] && this.cache[plugin.id].source !== "original") {
+			if (this.cached(plugin) && this.cache[plugin.id].source !== "original") {
 				results[plugin.id] = this.cache[plugin.id];
 				bump();
 		} else {
@@ -985,7 +1001,7 @@ export class Translator {
 		const needOnline: PluginInfo[] = [];
 
 		for (const plugin of plugins) {
-			if (this.cache[plugin.id] && this.cache[plugin.id].source !== "original") {
+			if (this.cached(plugin) && this.cache[plugin.id].source !== "original") {
 				results[plugin.id] = this.cache[plugin.id];
 				continue;
 			}
@@ -1019,7 +1035,7 @@ export class Translator {
 		const results: Record<string, TranslateResult> = {};
 		const pending: PluginInfo[] = [];
 		for (const plugin of plugins) {
-			if (this.cache[plugin.id]) {
+			if (this.cached(plugin)) {
 				let entry = this.cache[plugin.id];
 				// 清洗脏数据：历史遗留缓存可能存在 source="original" 但译名非原文的情况
 				// （如旧版兜底逻辑或数据迁移遗留），将其提升为 bulk 以正确计入「已翻译」。
@@ -1072,7 +1088,7 @@ export class Translator {
 		opts?: { skipAI?: boolean }
 	): Promise<void> {
 		const targets = plugins.filter(
-			(p) => !this.cache[p.id] || this.cache[p.id].source === "original"
+			(p) => !this.cached(p) || this.cache[p.id].source === "original"
 		);
 		if (targets.length === 0) return;
 

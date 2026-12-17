@@ -621,7 +621,7 @@ export const STRINGS = {
 	"settings.cache.clear": { zh: "清除缓存" },
 	"confirm.clearCache.title": { zh: "清除翻译缓存？" },
 	"confirm.clearCache.message": {
-		zh: "将清除已缓存的 {n} 条译文。清除后下次打开插件市场会重新联网翻译，期间卡片标题显示原文。",
+		zh: "将清除本仓库当前缓存的 {n} 条译文。设备共享缓存和个人 AI 译文会保留，下次打开仍可复用。",
 	},
 	"confirm.clearAIDict.title": { zh: "清除 AI 固化资产？" },
 	"confirm.clearAIDict.message": {
