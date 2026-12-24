@@ -1652,7 +1652,7 @@ export class PluginDetailDrawer {
 			}
 		};
 		const scan = (root: ParentNode) => {
-			root.querySelectorAll("img").forEach((img) => decorate(img as HTMLImageElement));
+			root.querySelectorAll("img").forEach((img) => decorate(img));
 		};
 		for (const url of extractImageUrls(adapted)) {
 			void fetchReadmeImageSize(url).then((size) => {
@@ -1668,8 +1668,9 @@ export class PluginDetailDrawer {
 		const observer = new MutationObserver((records) => {
 			for (const rec of records) {
 				for (const node of Array.from(rec.addedNodes)) {
-					if (!(node instanceof HTMLElement)) continue;
-					if (node.tagName === "IMG") decorate(node as HTMLImageElement);
+					// instanceOf 为 Obsidian 提供的跨窗口安全类型检查（弹窗/侧栏在独立窗口时 instanceof 会失效）
+					if (!node.instanceOf(HTMLElement)) continue;
+					if (node.instanceOf(HTMLImageElement)) decorate(node);
 					else scan(node);
 				}
 			}

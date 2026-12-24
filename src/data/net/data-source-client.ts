@@ -267,7 +267,8 @@ export function createDataSourceClient(options: DataSourceClientOptions): DataSo
 					if (settled) return;
 					settled = true;
 					cleanup();
-					reject(err);
+					// 统一用 Error 拒绝：调用方按 message 做错误分类，非 Error 值（字符串/对象）会丢失堆栈
+					reject(err instanceof Error ? err : new Error(String(err)));
 				};
 				const finishResolve = (res: FetchViaDataSourcesResult) => {
 					if (settled) return;
