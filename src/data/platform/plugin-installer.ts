@@ -16,6 +16,8 @@ import type { ViewContext } from "@ui/view/view-context";
 import { netRequest } from "@data/net/net";
 import type { MirrorConfig } from "@domain/catalog/mirror";
 import { mirrorConfig } from "@ui/view/view-data";
+import { fetchCanonical, getDataSourceClient } from "@data/net/data-source-client";
+import { candidatesFor, isValidAssetResponse, mapCanonicalUrl, DIRECT_SOURCE } from "@data/net/data-source";
 import { logger } from "@shared/logger";
 import { reportMissingDeps } from "@ui/view/deps-report";
 
@@ -29,31 +31,23 @@ export interface InstallResult {
 }
 
 /**
- * 构造 GitHub Release 资产下载 URL（install 用），并应用镜像映射。
+ * 构造 GitHub Release 资产的规范下载 URL（install 用）。
  *
  * 关键：main.js / styles.css 是 build 产物，仅存在于 GitHub Release 资产里，
- * 不在源码树（raw.githubusercontent.com 会 404）。社区插件市场的官方安装方式
- * 就是从 `github.com/{repo}/releases/download/{version}/{file}` 下载。
- *
- * 镜像适配：jsDelivr / custom 仅服务源码树（gh），不支持 release 资产，
- * 故 release 资产统一走 github.com 直连（Obsidian 的 fetch 走系统代理）；
- * ghproxy 源则用 `gh-proxy.com/` 前缀。
+ * 不在源码树（raw.githubusercontent.com 会 404）。实际出口由自适应数据源
+ * 按能力分派：直连优先，受限时只走全链路代理（排除仅源码树的 jsDelivr）。
  */
-function buildReleaseAssetUrl(
+function buildCanonicalReleaseAssetUrl(
 	repo: string | undefined,
 	file: string,
-	version: string,
-	mirror: MirrorConfig
+	version: string
 ): string {
 	if (!repo) return "";
 	const cleaned = repo.replace(/^\/+|\/+$/g, "");
 	const parts = cleaned.split("/");
 	if (parts.length !== 2 || !parts[0] || !parts[1]) return "";
 	const [owner, name] = parts;
-	const base = `https://github.com/${owner}/${name}/releases/download/${version}/${file}`;
-	if (mirror.source === "ghproxy") return `https://gh-proxy.com/${base}`;
-	// github / jsdelivr / custom：release 资产直连 github.com
-	return base;
+	return `https://github.com/${owner}/${name}/releases/download/${version}/${file}`;
 }
 
 /**
@@ -97,12 +91,16 @@ interface FullPluginManifest {
  */
 async function downloadFullManifest(
 	repo: string,
-	mirror: MirrorConfig
+	_mirror: MirrorConfig
 ): Promise<FullPluginManifest | null> {
-	const url = buildManifestUrl(repo, mirror);
+	const url = buildManifestUrl(repo, { source: "direct" });
 	if (!url) return null;
 	try {
-		const resp = await netRequest({ url, method: "GET" });
+		const { response: resp } = await fetchCanonical(
+			url,
+			{ method: "GET" },
+			(r) => isValidAssetResponse(r, "manifest")
+		);
 		if (resp.status < 200 || resp.status >= 300) return null;
 		const json = resp.json;
 		if (!json || typeof json !== "object") return null;
@@ -270,39 +268,37 @@ async function downloadWithRedirect(
 }
 
 /**
- * 尝试多种 tag 变体 + 镜像兜底下载 release 资产（先 version，再 v{version}）。
+ * 尝试多种 tag 变体 + 自适应加速通道下载 release 资产（先 version，再 v{version}）。
  * 某些社区插件的 release tag 带 "v" 前缀，而 manifest.version 不带。
- * 按顺序：① 用户镜像构造（github 直连 / ghproxy 前缀）② gh-proxy.com 公共兜底。
+ * 通道顺序由自适应数据源决定：直连优先，其次全链路代理；cdn 类不参与。
  */
 async function fetchReleaseAsset(
 	repo: string,
 	file: string,
 	version: string,
-	mirror: MirrorConfig
+	_mirror: MirrorConfig
 ): Promise<{ ok: boolean; text: string; url: string }> {
 	const variants = [version];
 	if (!version.startsWith("v")) variants.push(`v${version}`);
 	else variants.push(version.slice(1));
 
-	const cleaned = repo.replace(/^\/+|\/+$/g, "");
-	const parts = cleaned.split("/");
-	if (parts.length !== 2) return { ok: false, text: "", url: "" };
-	const [owner, name] = parts;
-	const githubDirect = (tag: string) =>
-		`https://github.com/${owner}/${name}/releases/download/${tag}/${file}`;
+	const dsState = getDataSourceClient().getState();
+	const sources = candidatesFor("release", dsState);
 
 	for (const tag of variants) {
-		const candidates: string[] = [];
-		const primary = buildReleaseAssetUrl(repo, file, tag, mirror);
-		if (primary) candidates.push(primary);
-		// 公共代理兜底（仅 gh-proxy.com 仍可能可用；ghproxy.net / mirror.ghproxy.com 已失效）
-		const direct = githubDirect(tag);
-		const ghproxyFallback = `https://gh-proxy.com/${direct}`;
-		if (primary !== ghproxyFallback) candidates.push(ghproxyFallback);
-
-		for (const url of candidates) {
+		const canonical = buildCanonicalReleaseAssetUrl(repo, file, tag);
+		if (!canonical) return { ok: false, text: "", url: "" };
+		for (const source of sources) {
+			const url = mapCanonicalUrl(canonical, source, dsState.customBase);
+			if (!url) continue;
 			const r = await downloadWithRedirect(url);
-			if (r.ok) return { ok: true, text: r.text, url: r.finalUrl };
+			const kind = file === "manifest.json" ? "manifest" : file.endsWith(".css") ? "style" : "script";
+			if (r.ok && isValidAssetResponse({ status: 200, text: r.text }, kind)) {
+				if (source.thirdParty && source.id !== DIRECT_SOURCE.id) {
+					getDataSourceClient().reportProxyAsset(source.label);
+				}
+				return { ok: true, text: r.text, url: r.finalUrl };
+			}
 			logger.debug(`[Chinese Plugin Market] 下载 ${file} 候选失败 @ ${url}`);
 		}
 	}

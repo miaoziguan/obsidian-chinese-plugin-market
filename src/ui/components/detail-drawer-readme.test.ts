@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { PluginDetailDrawer, type DrawerOptions } from "./detail-drawer";
 import type { PluginInfo } from "@domain/catalog/translator";
 import { MarkdownRenderer, requestUrl } from "obsidian";
+import { setHttpClient, resetHttpClient } from "@data/net/http-port";
+import { createDataSourceClient, resetDataSourceClient, setDataSourceClient } from "@data/net/data-source-client";
+import { clearReadmeImageSizeCache } from "@data/net/readme-image-size";
+import { ObsidianHttpClient } from "@app/obsidian-adapters";
 
 /**
  * README 加载 / 渲染 / 网络错误降级。
@@ -175,6 +179,8 @@ const call = <T = unknown>(drawer: PluginDetailDrawer, method: string, ...args: 
 	(drawer as unknown as Record<string, (...a: unknown[]) => T>)[method](...args);
 
 beforeEach(() => {
+	clearReadmeImageSizeCache();
+	setHttpClient(new ObsidianHttpClient());
 	document.body.innerHTML = "";
 	requestUrlMock().mockReset();
 	requestUrlMock().mockResolvedValue({ status: 200, text: "" });
@@ -185,6 +191,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	resetHttpClient();
+	resetDataSourceClient();
 	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
@@ -304,6 +312,63 @@ describe("renderReadme", () => {
 		expect(MarkdownRenderer.render).toHaveBeenCalledWith(
 			opts.app,
 			"# 标题",
+			container,
+			expect.stringContaining("repo/render"),
+			expect.anything(),
+		);
+	});
+
+	it("MarkdownRenderer 异步补入的 img 也会被补上 async 解码（不依赖 .then 时序）", async () => {
+		vi.mocked(MarkdownRenderer.render).mockImplementationOnce(async (_app, _md, el) => {
+			// 模拟实测中见过的竞态：render 已 resolve，img 节点稍后才插入
+			window.setTimeout(() => {
+				const img = document.createElement("img");
+				img.src = "https://example.com/late.png";
+				el.appendChild(img);
+			}, 0);
+		});
+		const { drawer, container } = makeDrawer({ info: info({ repo: "repo/render" }) });
+		call(drawer, "renderReadme", container, "# 标题", "repo/render");
+		await new Promise((r) => window.setTimeout(r, 20));
+		const imgs = Array.from(container.querySelectorAll("img"));
+		expect(imgs.length).toBe(1);
+		expect(imgs[0].decoding).toBe("async");
+	});
+
+	it("预取到图片真实尺寸后写入 width/height，供浏览器提前按宽高比预留空间", async () => {
+		const png = new Uint8Array(24);
+		png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+		const dv = new DataView(png.buffer);
+		dv.setUint32(16, 1600, false);
+		dv.setUint32(20, 1000, false);
+		requestUrlMock().mockResolvedValue({ status: 206, text: "", arrayBuffer: png.buffer });
+		vi.mocked(MarkdownRenderer.render).mockImplementationOnce(async (_app, _md, el) => {
+			const img = document.createElement("img");
+			img.src = "https://raw.githubusercontent.com/o/r/HEAD/docs/a.png";
+			el.appendChild(img);
+		});
+		const { drawer, container } = makeDrawer({ info: info({ repo: "repo/render" }) });
+		const md = "![a](https://raw.githubusercontent.com/o/r/HEAD/docs/a.png)";
+		call(drawer, "renderReadme", container, md, "repo/render");
+		await new Promise((r) => window.setTimeout(r, 20));
+		const img = container.querySelector("img")!;
+		expect(img.getAttribute("width")).toBe("1600");
+		expect(img.getAttribute("height")).toBe("1000");
+		expect(img.decoding).toBe("async");
+		// 不再用 loading=lazy：尺寸预留后按原逻辑立即加载，避免滚动到图上才加载造成内容跳动
+		expect(img.loading).not.toBe("lazy");
+	});
+
+	it("粘性加速通道下 README 图片 URL 经当前通道改写", () => {
+		setDataSourceClient(createDataSourceClient({
+			initialState: { mode: "auto", stickyId: "ghgo", stickyAt: Date.now() },
+		}));
+		const { drawer, opts, container } = makeDrawer({ info: info({ repo: "repo/render" }) });
+		const md = "![demo](https://raw.githubusercontent.com/o/r/HEAD/docs/img/demo.png)";
+		call(drawer, "renderReadme", container, md, "repo/render");
+		expect(MarkdownRenderer.render).toHaveBeenCalledWith(
+			opts.app,
+			"![demo](https://ghgo.de5.net/https://raw.githubusercontent.com/o/r/HEAD/docs/img/demo.png)",
 			container,
 			expect.stringContaining("repo/render"),
 			expect.anything(),

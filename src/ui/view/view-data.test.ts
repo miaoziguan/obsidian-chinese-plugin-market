@@ -904,6 +904,54 @@ describe("ensureDataLoaded：加载决策与状态机", () => {
 		expect(ctx.mergeStatsFromCache).toHaveBeenCalled();
 		});
 
+	it("有本地缓存：先渲染缓存，不再阻塞等待 fetchPlugins，并启动后台刷新", async () => {
+		const cached = [plugin("cached")];
+		let resolveFetch: ((v: ReturnType<typeof plugin>[]) => void) | undefined;
+		const fetchPlugins = vi.fn(() => new Promise<ReturnType<typeof plugin>[]>((r) => { resolveFetch = r; }));
+		const { ctx } = makeLoadCtx({
+			lastListFetchAt: Date.now() - 24 * 3600 * 1000,
+			fetchPlugins,
+			tryLoadCachedPluginList: vi.fn(async () => cached),
+		});
+
+		const ok = await finish(ensureDataLoaded(ctx));
+
+		expect(ok).toBe(true);
+		expect((ctx.plugins as unknown as ReturnType<typeof plugin>[])[0].id).toBe("cached");
+		expect(ctx.dataLoaded).toBe(true);
+		expect(ctx.scheduleRender).toHaveBeenCalled();
+		expect(fetchPlugins).toHaveBeenCalledTimes(1);
+		resolveFetch!([plugin("fresh")]);
+		await vi.advanceTimersByTimeAsync(2000);
+		expect((ctx.plugins as unknown as ReturnType<typeof plugin>[])[0].id).toBe("fresh");
+		expect(ctx.savePluginListCache).toHaveBeenCalled();
+	});
+
+	it("6h 内缓存足够新鲜：不发起后台刷新", async () => {
+		const cached = [plugin("cached")];
+		const { ctx } = makeLoadCtx({
+			lastListFetchAt: Date.now() - 60 * 60 * 1000,
+			tryLoadCachedPluginList: vi.fn(async () => cached),
+		});
+		await finish(ensureDataLoaded(ctx));
+		expect(ctx.fetchPlugins).not.toHaveBeenCalled();
+	});
+
+	it("后台刷新失败时保持缓存列表，不返回 false、不渲染错误态", async () => {
+		const cached = [plugin("cached")];
+		const layer = document.createElement("div");
+		const { ctx } = makeLoadCtx({
+			lastListFetchAt: 0,
+			fetchPlugins: vi.fn(async () => { throw new Error("offline"); }),
+			tryLoadCachedPluginList: vi.fn(async () => cached),
+			scrollCardLayer: layer,
+		});
+		await expect(finish(ensureDataLoaded(ctx))).resolves.toBe(true);
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(ctx.dataLoaded).toBe(true);
+		expect(layer.querySelector(".pt-error")).toBeNull();
+	});
+
 		// ─────────────────────────────────────────────────────────────
 		// 融合 PR #77 的「双语 BM25 预热」搜索回归（scheduleBm25Warmup /
 		// disposeViewDataCache / buildSearchIndex 的预热共享索引与卸载取消）。

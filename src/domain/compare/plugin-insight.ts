@@ -11,8 +11,11 @@
 
 import type { PluginInfo } from "@domain/catalog/translator";
 import type { LLMClient } from "@translation/api/api";
-import { netRequest } from "@data/net/net";
+import { fetchCanonical } from "@data/net/data-source-client";
 import { resolveUrl, buildReadmeUrl, type MirrorConfig } from "@domain/catalog/mirror";
+
+/** 规范 URL（直连映射）：实际网络出口由自适应数据源决定 */
+const CANONICAL: MirrorConfig = { source: "direct" };
 
 /** manifest.json 中我们关心的字段 */
 export interface PluginManifest {
@@ -81,12 +84,12 @@ export function buildMainJsUrl(
 /** 拉取并解析 manifest.json；失败返回空对象（不阻断洞察生成，降级用已有元数据） */
 export async function fetchManifest(
 	repo: string | undefined,
-	mirror: MirrorConfig
+	_mirror: MirrorConfig
 ): Promise<PluginManifest> {
-	const url = buildManifestUrl(repo, mirror);
+	const url = buildManifestUrl(repo, CANONICAL);
 	if (!url) return {};
 	try {
-		const resp = await netRequest({ url, method: "GET" });
+		const { response: resp } = await fetchCanonical(url, { method: "GET" });
 		if (resp.status < 200 || resp.status >= 300) return {};
 		const json = resp.json as Partial<PluginManifest>;
 		if (!json || typeof json !== "object") return {};
@@ -109,12 +112,12 @@ export async function fetchManifest(
 /** 拉取 README 原文片段（截断，给 LLM 抓核心介绍；可能过时，仅作补充） */
 export async function fetchReadmeText(
 	repo: string | undefined,
-	mirror: MirrorConfig
+	_mirror: MirrorConfig
 ): Promise<string> {
-	const url = buildReadmeUrl(repo, mirror);
+	const url = buildReadmeUrl(repo, CANONICAL);
 	if (!url) return "";
 	try {
-		const resp = await netRequest({ url, method: "GET" });
+		const { response: resp } = await fetchCanonical(url, { method: "GET" });
 		if (resp.status < 200 || resp.status >= 300) return "";
 		const text = resp.text || "";
 		// 截断到前 5000 字符（README 开头通常是功能介绍）
@@ -128,12 +131,12 @@ export async function fetchReadmeText(
 export async function fetchMainSignals(
 	repo: string | undefined,
 	main: string | undefined,
-	mirror: MirrorConfig
+	_mirror: MirrorConfig
 ): Promise<MainSignals> {
-	const url = buildMainJsUrl(repo, main, mirror);
+	const url = buildMainJsUrl(repo, main, CANONICAL);
 	if (!url) return { commands: [], hasSettings: false };
 	try {
-		const resp = await netRequest({ url, method: "GET" });
+		const { response: resp } = await fetchCanonical(url, { method: "GET" });
 		if (resp.status < 200 || resp.status >= 300) return { commands: [], hasSettings: false };
 		return extractMainSignals(resp.text || "");
 	} catch {

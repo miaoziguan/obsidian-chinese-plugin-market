@@ -145,6 +145,12 @@ function makePlugin(overrides: Record<string, unknown> = {}) {
 	const base: Record<string, unknown> = {
 		settings,
 		translator,
+		dataSourceClient: {
+			getState: vi.fn(() => ({ mode: "auto", demoted: {} })),
+			setMode: vi.fn(),
+			setCustomBase: vi.fn(),
+			resetProbe: vi.fn(),
+		},
 		app: {
 			vault: { configDir: ".obsidian", getResourcePath: () => "" },
 			workspace: { getLeavesOfType: () => [] },

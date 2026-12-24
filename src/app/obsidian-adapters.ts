@@ -22,7 +22,28 @@ export class ObsidianHttpClient implements HttpClient {
 			body: opts.body,
 			throw: false,
 		});
-		return { status: resp.status, json: resp.json, text: resp.text, headers: resp.headers, arrayBuffer: resp.arrayBuffer };
+		// Obsidian 的 resp.json 是惰性 getter（内部 JSON.parse(this.text)），
+		// 非 JSON 响应（README Markdown / main.js / styles.css）直接读取会抛 SyntaxError。
+		// 故改为按需取值且解析失败返回 undefined，避免破坏纯文本请求。
+		let parsed = false;
+		let jsonValue: unknown;
+		return {
+			status: resp.status,
+			get json() {
+				if (!parsed) {
+					parsed = true;
+					try {
+						jsonValue = resp.json;
+					} catch {
+						jsonValue = undefined;
+					}
+				}
+				return jsonValue;
+			},
+			text: resp.text,
+			headers: resp.headers,
+			arrayBuffer: resp.arrayBuffer,
+		};
 	}
 }
 

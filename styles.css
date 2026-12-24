@@ -4257,6 +4257,11 @@ button.pt-card-install-btn--installed {
 .pt-detail-readme-body img {
 	max-width: 100%;
 	height: auto;
+	/* 不设 min-height 占位：IMG 由 renderReadme 预取真实宽高写入 width/height 属性，
+	   浏览器据此从第一帧起按真实宽高比预留盒子，图片加载完成不再改变文档高度；
+	   硬占位反而会把 shields 徽章撑成 96px 空框、加载后仍要跳一次（96→实图）。
+	   注意不要给滚动容器加 overflow-anchor:none —— 浏览器原生滚动锚定在视口上方
+	   内容增高时会自动补偿 scrollTop，关掉后内容会直接下跳、抵消用户的滚动进度。 */
 	border-radius: var(--pt-radius);
 }
 .pt-detail-readme-body pre {

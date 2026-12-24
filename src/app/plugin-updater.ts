@@ -11,8 +11,9 @@
  * 移动端限制：Obsidian 移动端禁止写入 plugins 目录，故直接拒绝并提示回原生设置面板。
  */
 
-import { type App, Platform, requestUrl, requireApiVersion } from "obsidian";
+import { type App, Platform, requireApiVersion } from "obsidian";
 import { asAppInternals } from "@data/platform/obsidian-internals";
+import { fetchCanonical, getDataSourceClient } from "@data/net/data-source-client";
 import { buildManifestUrl } from "@domain/compare/plugin-insight";
 import { resolveUrl, type MirrorConfig } from "@domain/catalog/mirror";
 import { githubReleaseAssetUrls } from "@app/direct-install";
@@ -79,6 +80,20 @@ export function tagVariants(version: string): string[] {
 	return [...new Set(out.filter(Boolean))];
 }
 
+/** 经自适应数据源请求规范 URL；把失败转为 status=0 以兼容原有错误提示流程 */
+async function requestAdaptive(url: string): Promise<{ status: number; text: string }> {
+	try {
+		const { response, source } = await fetchCanonical(url, { method: "GET" });
+		if (source.thirdParty && /(?:\.js|\.css)(?:\?|$)/i.test(url)) {
+			getDataSourceClient().reportProxyAsset(source.label);
+		}
+		return { status: response.status, text: typeof response.text === "string" ? response.text : "" };
+	} catch (e: unknown) {
+		const m = String(e).match(/HTTP (\d{3})/);
+		return { status: m ? Number(m[1]) : 0, text: "" };
+	}
+}
+
 /**
  * 依次尝试候选 URL 取文本：404/410 继续下一个来源，其它状态码直接抛错。
  * @param optional true 时全部未命中返回 null 而非抛错（styles.css 这类可选文件）
@@ -90,7 +105,7 @@ async function fetchFirstUrl(
 ): Promise<string | null> {
 	let lastStatus = 0;
 	for (const url of urls) {
-		const r = await requestUrl({ url, throw: false });
+		const r = await requestAdaptive(url);
 		if (r.status >= 200 && r.status < 300) return r.text;
 		if (r.status !== 404 && r.status !== 410) {
 			throw new Error(t("action.update.fetchFail", { file: fileLabel, code: String(r.status) }));
@@ -119,7 +134,7 @@ export async function fetchWithReleaseFallback(
 	if (gh) urls.push(...githubReleaseAssetUrls(gh, file, version || undefined));
 	let lastStatus = 0;
 	for (const url of urls) {
-		const r = await requestUrl({ url, throw: false });
+		const r = await requestAdaptive(url);
 		if (r.status >= 200 && r.status < 300) return r.text;
 		// 500/403 等不继续试下一个来源，直接抛错（当成服务端问题）
 		if (r.status !== 404 && r.status !== 410) {
@@ -157,7 +172,7 @@ export async function updatePluginCore(
 	// 1) 拉最新 manifest 原始文本（用 installFromUrl 同款校验，避免覆盖成装不上的版本）
 	const manUrl = buildManifestUrl(repo, mirror);
 	if (!manUrl) throw new Error(t("action.update.noRepo"));
-	const manResp = await requestUrl({ url: manUrl, throw: false });
+	const manResp = await requestAdaptive(manUrl);
 	if (manResp.status < 200 || manResp.status >= 300) {
 		throw new Error(t("action.update.fetchFail", { file: "manifest.json", code: String(manResp.status) }));
 	}

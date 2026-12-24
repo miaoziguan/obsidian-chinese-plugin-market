@@ -98,9 +98,12 @@ export interface ChinesePluginMarketSettings {
 	 * 使首次 AI 搜索/向量检索零冷启动；代价是启动后约 3 秒一股明显卡顿
 	 * （25MB WASM 编译 + 模型下载）。默认关闭可消除该卡顿；首次检索由懒热路径覆盖。 */
 	embeddingWarmupOnStartup: boolean;
-	// 数据源镜像（产品改进 #10）
+	// 自适应数据源（默认直连，网络受限时自动降级并记忆可用加速通道）
 	mirrorSource: MirrorSource;
 	mirrorCustomBase: string;
+	/** 自适应选中的生效通道（运行时记录，非用户固定选择） */
+	activeSourceId?: string;
+	activeSourceAt?: number;
 	// 自托管翻译源（DeepLX / LibreTranslate 等本地服务，零成本、质量优先；不填则不启用）
 	selfHostedTranslators: { type: "deeplx" | "libretranslate"; baseUrl: string }[];
 	// 结果排序（产品改进 #5）
@@ -207,7 +210,7 @@ export const DEFAULT_SETTINGS: ChinesePluginMarketSettings = {
 	embeddingLocalWasmPaths: "",
 	embeddingRemoteHost: "", // 空 = 跟随默认镜像 hf-mirror.com（normalizeRemoteHost）；海外/自托管显式填 https://huggingface.co/ 等
 	embeddingWarmupOnStartup: false, // 默认不启动期预热，避免进入界面后约 3s 的卡顿
-	mirrorSource: "github", // 默认走 GitHub 原始源；不再自动探测/切换其它镜像
+	mirrorSource: "auto", // 默认直连 GitHub；仅网络受限时自动降级到加速通道并记忆
 	mirrorCustomBase: "",
 	selfHostedTranslators: [], // 默认无自托管翻译源，行为完全不变
 	sortBy: "relevance",

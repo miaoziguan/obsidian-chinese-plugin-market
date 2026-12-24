@@ -63,6 +63,14 @@ describe("classifyNetworkError", () => {
 		expect(r.suggestMirror).toBe(true);
 	});
 
+	it("Chromium net::ERR_CONNECTION_REFUSED → blocked 且建议切镜像", () => {
+		const r = classifyNetworkError(new Error("net::ERR_CONNECTION_REFUSED"));
+		expect(r.kind).toBe("blocked");
+		expect(r.suggestMirror).toBe(true);
+		expect(classifyNetworkError(new Error("net::ERR_NAME_NOT_RESOLVED")).kind).toBe("dns");
+		expect(classifyNetworkError(new Error("net::ERR_CONNECTION_TIMED_OUT")).kind).toBe("timeout");
+	});
+
 	it("JSON 解析失败 → json", () => {
 		expect(classifyNetworkError(new Error("Unexpected token in JSON")).kind).toBe("json");
 	});

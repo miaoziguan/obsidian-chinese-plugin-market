@@ -8,7 +8,7 @@
  * 持久化成长期错误数据。代价是下次会话会重算一次，属于可接受范围。
  */
 
-import { requestUrl } from "obsidian";
+import { fetchCanonical } from "@data/net/data-source-client";
 import type { ViewContext } from "@ui/view/view-context";
 import { detectDeps } from "@domain/deps/detect";
 import { fetchManifest } from "@domain/compare/plugin-insight";
@@ -43,12 +43,12 @@ export async function ensureDepsFor(
 		let readme = "";
 		const root = repo.replace(/\/+$/, "");
 		for (const name of ["README.md", "readme.md"]) {
-			const r = await requestUrl({
-				url: `https://raw.githubusercontent.com/${root}/HEAD/${name}`,
-				throw: false,
-			});
+			const { response: r } = await fetchCanonical(
+				`https://raw.githubusercontent.com/${root}/HEAD/${name}`,
+				{ method: "GET" }
+			);
 			if (r.status >= 200 && r.status < 300) {
-				readme = r.text.slice(0, README_LIMIT);
+				readme = (typeof r.text === "string" ? r.text : "").slice(0, README_LIMIT);
 				break;
 			}
 		}

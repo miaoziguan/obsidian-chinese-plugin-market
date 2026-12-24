@@ -406,3 +406,78 @@ describe("无 repo 时的 README 正文", () => {
 		expect(drawerEl.querySelector(".pt-detail-readme-empty")).not.toBeNull();
 	});
 });
+
+describe("宽屏双栏滚轮转交（留白/右栏滚到底时滚动正文列）", () => {
+	const setScrollable = (el: HTMLElement, scrollHeight: number, clientHeight: number) => {
+		Object.defineProperty(el, "scrollHeight", { value: scrollHeight, configurable: true });
+		Object.defineProperty(el, "clientHeight", { value: clientHeight, configurable: true });
+	};
+
+	it("滚轮落在抽屉留白（page-scroll）→ 转交正文列滚动并阻止悬空的默认滚动", () => {
+		const { drawer, drawerEl } = makeDrawer();
+		run(drawer);
+		const main = drawerEl.querySelector<HTMLElement>(".pt-detail-main")!;
+		const scroll = drawerEl.querySelector<HTMLElement>(".pt-detail-page-scroll")!;
+		setScrollable(main, 2000, 600);
+		const ev = new WheelEvent("wheel", { deltaY: 240, bubbles: true, cancelable: true });
+		scroll.dispatchEvent(ev);
+		expect(main.scrollTop).toBe(240);
+		expect(ev.defaultPrevented).toBe(true);
+	});
+
+	it("滚轮落在正文列内部 → 不拦截，交给浏览器原生滚动", () => {
+		const { drawer, drawerEl } = makeDrawer();
+		run(drawer);
+		const main = drawerEl.querySelector<HTMLElement>(".pt-detail-main")!;
+		setScrollable(main, 2000, 600);
+		const inner = main.createDiv();
+		const ev = new WheelEvent("wheel", { deltaY: 240, bubbles: true, cancelable: true });
+		inner.dispatchEvent(ev);
+		expect(main.scrollTop).toBe(0);
+		expect(ev.defaultPrevented).toBe(false);
+	});
+
+	it("滚轮落在顶部头部固定块 → 同样转交正文列", () => {
+		const { drawer, drawerEl } = makeDrawer();
+		run(drawer);
+		const main = drawerEl.querySelector<HTMLElement>(".pt-detail-main")!;
+		const head = drawerEl.querySelector<HTMLElement>(".pt-detail-head-block")!;
+		setScrollable(main, 2000, 600);
+		const ev = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+		head.dispatchEvent(ev);
+		expect(main.scrollTop).toBe(120);
+	});
+
+	it("右栏还能滚时交给右栏；滚到底后再转交正文列", () => {
+		const { drawer, drawerEl } = makeDrawer();
+		run(drawer);
+		const main = drawerEl.querySelector<HTMLElement>(".pt-detail-main")!;
+		const rail = drawerEl.querySelector<HTMLElement>(".pt-detail-right-rail")!;
+		setScrollable(main, 2000, 600);
+		setScrollable(rail, 1200, 600);
+
+		const first = new WheelEvent("wheel", { deltaY: 200, bubbles: true, cancelable: true });
+		rail.dispatchEvent(first);
+		expect(main.scrollTop).toBe(0);
+		expect(first.defaultPrevented).toBe(false);
+
+		// 右栏滚到底后，再向下滚应转交正文列
+		rail.scrollTop = 600;
+		const second = new WheelEvent("wheel", { deltaY: 200, bubbles: true, cancelable: true });
+		rail.dispatchEvent(second);
+		expect(main.scrollTop).toBe(200);
+		expect(second.defaultPrevented).toBe(true);
+	});
+
+	it("正文列不可滚（单栏模式）→ 不做任何拦截", () => {
+		const { drawer, drawerEl } = makeDrawer();
+		run(drawer);
+		const main = drawerEl.querySelector<HTMLElement>(".pt-detail-main")!;
+		const scroll = drawerEl.querySelector<HTMLElement>(".pt-detail-page-scroll")!;
+		setScrollable(main, 600, 600);
+		const ev = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+		scroll.dispatchEvent(ev);
+		expect(main.scrollTop).toBe(0);
+		expect(ev.defaultPrevented).toBe(false);
+	});
+});

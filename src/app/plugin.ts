@@ -24,6 +24,8 @@ import { SettingsTranslator } from "@translation/settings/settings-translator";
 import { type PluginStat } from "@domain/catalog/stats";
 import { PluginStorage, CREDENTIAL_KEYS, type PluginCredentials } from "@data/storage/plugin-storage";
 import { setHttpClient, getHttpClient } from "@data/net/http-port";
+import { createDataSourceClient, setDataSourceClient, type DataSourceClient } from "@data/net/data-source-client";
+import { migrateMirrorSource } from "@data/net/data-source";
 import { setPlatformCapability } from "@translation/platform/macos-shortcuts";
 import type { NoteStoragePort } from "@translation/memory/note-port";
 import {
@@ -85,6 +87,8 @@ type PluginTagMap = NonNullable<Parameters<Translator["setPluginTags"]>[0]>;
 export default class ChinesePluginMarketPlugin extends Plugin {
 	settings: ChinesePluginMarketSettings = getDefaultSettings();
 	translator: Translator = new Translator();
+	/** 自适应数据源客户端：直连优先、受限时降级并记忆可用加速通道 */
+	dataSourceClient: DataSourceClient = createDataSourceClient({ initialState: { mode: "auto" } });
 	/** 设置页即时机翻钩子（按需创建，启用时挂载全局原型补丁） */
 	settingsTranslator: SettingsTranslator | null = null;
 	/** 落盘 stats 缓存（onload 时恢复，供视图首屏合并，产品改进 #1 #6） */
@@ -1407,6 +1411,25 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		if (typeof data.useBilibili !== "boolean") data.useBilibili = data.useTransmart !== false;
 		delete data.useTransmart;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+		// 自适应数据源：旧版 mirrorSource（github/jsdelivr/ghproxy）统一迁移到 auto，
+		// 并装配客户端：默认直连，仅网络受限时按能力降级并记忆可用通道。
+		this.settings.mirrorSource = migrateMirrorSource(this.settings.mirrorSource);
+		this.dataSourceClient = createDataSourceClient({
+			initialState: {
+				mode: this.settings.mirrorSource,
+				customBase: this.settings.mirrorCustomBase,
+				stickyId: this.settings.activeSourceId,
+				stickyAt: this.settings.activeSourceAt,
+			},
+			onStateChange: (s) => {
+				if (this.settings.activeSourceId === s.stickyId && this.settings.activeSourceAt === s.stickyAt) return;
+				this.settings.activeSourceId = s.stickyId;
+				this.settings.activeSourceAt = s.stickyAt;
+				this.saveSettings();
+			},
+			onNotice: (message) => new Notice(message),
+		});
+		setDataSourceClient(this.dataSourceClient);
 		// 已装插件管理：旧数据缺字段/子字段不全时统一规范化，
 		// 同时切断对 DEFAULT_SETTINGS.manage 的浅合并共享引用（否则改动会污染默认常量）。
 		this.settings.manage = normalizeManageSettings(this.settings.manage);

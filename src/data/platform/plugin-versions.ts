@@ -12,6 +12,7 @@
  */
 
 import { netRequest } from "@data/net/net";
+import { fetchCanonical } from "@data/net/data-source-client";
 import { logger } from "@shared/logger";
 import { compareVersion } from "@shared/version";
 import { pickLang } from "@shared/i18n";
@@ -153,12 +154,12 @@ async function fetchUncached(parsed: { owner: string; repo: string }): Promise<P
 	// Obsidian 插件随仓库维护版本兼容表，不受 GitHub API 的匿名请求配额限制。
 	// 保留真实版本键作为 ref；安装器已有 v 前缀兜底，不猜测不存在的发布 tag。
 	const repo = `${parsed.owner}/${parsed.repo}`;
-	for (const url of [
+	// versions.json 走自适应数据源：直连优先，受限时按能力降级（不再写死 @latest 的 7 天缓存）
+	for (const canonical of [
 		`https://raw.githubusercontent.com/${repo}/HEAD/versions.json`,
-		`https://cdn.jsdelivr.net/gh/${repo}@latest/versions.json`,
 	]) {
 		try {
-			const r = await netRequest({ url });
+			const { response: r } = await fetchCanonical(canonical);
 			if (r.status >= 200 && r.status < 300) {
 				const json: unknown = r.json ?? safeParse(r.text);
 				if (json && typeof json === "object" && !Array.isArray(json)) {
@@ -169,8 +170,12 @@ async function fetchUncached(parsed: { owner: string; repo: string }): Promise<P
 					if (list.length > 0) return list;
 				} else failed = true;
 			} else if (r.status !== 404) failed = true;
-		} catch {
-			failed = true;
+		} catch (e: unknown) {
+			// fetchCanonical 对非 2xx 抛 `HTTP <code>`：404 视为仓库无 versions.json，不算失败
+			const statusMatch = String(e).match(/HTTP (\d{3})/);
+			const status = statusMatch ? Number(statusMatch[1]) : 0;
+			if (status === 403 || status === 429) rateLimited = true;
+			else if (status !== 404) failed = true;
 		}
 	}
 	if (rateLimited) throw new Error(pickLang("version.rateLimited"));

@@ -16,11 +16,14 @@ import {
 	App,
 	Component,
 	MarkdownRenderer,
-	requestUrl,
 	Notice,
 	Menu,
 	setIcon,
 } from "obsidian";
+import { fetchCanonical, getDataSourceClient } from "@data/net/data-source-client";
+import { rewriteReadmeImageUrls } from "@data/net/data-source";
+import { extractImageUrls, fetchReadmeImageSize } from "@data/net/readme-image-size";
+import type { ImageSize } from "@data/net/image-size";
 import { isMobileEnvironment, isTouchEnvironment, requestIdle } from "@shared/platform";
 import type { PluginInfo, TranslateResult, Translator } from "@domain/catalog/translator";
 import type { ChinesePluginMarketSettings } from "@ui/view/translator-view";
@@ -256,6 +259,8 @@ export class PluginDetailDrawer {
 
 	/** 内部组件（清理用） */
 	private renderComp: Component | null = null;
+	/** README 图片节点观察器（MarkdownRenderer 可能异步补节点；尺寸到达后回写 width/height） */
+	private _readmeImgObserver: MutationObserver | null = null;
 	private drawerEl: HTMLElement | null = null;
 	private backdropEl: HTMLElement | null = null;
 	private mode: "overlay" | "page" = "overlay";
@@ -321,6 +326,7 @@ export class PluginDetailDrawer {
 		this.renderComp = null;
 		this._cleanupFns.forEach((fn) => fn());
 		this._cleanupFns = [];
+		this.disconnectReadmeImgObserver();
 	}
 
 	/** 关闭 Drawer 并清理 */
@@ -341,6 +347,7 @@ export class PluginDetailDrawer {
 		// 清理事件（必须同步，避免残留全局 keydown）
 		this._cleanupFns.forEach((fn) => fn());
 		this._cleanupFns = [];
+		this.disconnectReadmeImgObserver();
 
 		// 清空浏览历史
 		this._history = [];
@@ -418,8 +425,15 @@ export class PluginDetailDrawer {
 		this._cleanupFns = [];
 		this._journalDispose?.();
 		this._journalDispose = undefined;
+		this.disconnectReadmeImgObserver();
 		this.renderComp?.unload();
 		this.renderComp = null;
+	}
+
+	/** 断开 README 图片观察器（重渲 / 跳转 / 关闭都必须释放，避免 observe 已脱离文档的旧节点） */
+	private disconnectReadmeImgObserver(): void {
+		this._readmeImgObserver?.disconnect();
+		this._readmeImgObserver = null;
 	}
 
 	/**
@@ -882,6 +896,35 @@ export class PluginDetailDrawer {
 
 		// ── 正文主栏（元数据/描述/操作/README）：窄屏单栏，宽屏与右栏并排 ──
 		const main = inner.createDiv({ cls: "pt-detail-main" });
+
+		// 宽屏双栏下滚动下放到 .pt-detail-main，页面容器 .pt-detail-page-scroll 为
+		// overflow:hidden —— 滚轮落在左右留白或顶部头部区时没有滚动目标，实测整块
+		// 抽屉只有中间 812px 能滚（1526px 宽里近半是死区）。这里把这类滚轮转交给
+		// 正文列：鼠标停在抽屉任意位置都能滚 README；右栏还能滚时仍由右栏自己滚。
+		const onDrawerWheel = (e: WheelEvent) => {
+			if (e.defaultPrevented || e.ctrlKey) return;
+			const target = e.target as HTMLElement | null;
+			if (target && main.contains(target)) return; // 正文内：交给浏览器原生滚动
+			const rail = target?.closest?.(".pt-detail-right-rail") as HTMLElement | null;
+			if (rail) {
+				const railCanScroll =
+					e.deltaY > 0
+						? rail.scrollTop + rail.clientHeight < rail.scrollHeight - 1
+						: rail.scrollTop > 1;
+				if (railCanScroll) return;
+			}
+			if (main.scrollHeight <= main.clientHeight) return;
+			const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? main.clientHeight : 1;
+			const before = main.scrollTop;
+			main.scrollTop = Math.max(
+				0,
+				Math.min(main.scrollHeight - main.clientHeight, before + e.deltaY * unit)
+			);
+			if (main.scrollTop !== before) e.preventDefault();
+		};
+		const ownerDrawer = this.drawerEl;
+		ownerDrawer.addEventListener("wheel", onDrawerWheel, { passive: false });
+		this._cleanupFns.push(() => ownerDrawer.removeEventListener("wheel", onDrawerWheel));
 
 		// ── 元数据区（图标 + 标签 + 值） ──
 		const meta = headBlock.createDiv({ cls: "pt-detail-meta" });
@@ -1457,10 +1500,7 @@ export class PluginDetailDrawer {
 			});
 			return;
 		}
-		const url = buildReadmeUrl(p.repo, {
-			source: this.plugin.settings.mirrorSource,
-			customBase: this.plugin.settings.mirrorCustomBase,
-		});
+		const url = buildReadmeUrl(p.repo, { source: "direct" });
 		if (!url) {
 			container.createDiv({
 				cls: "pt-detail-readme-empty",
@@ -1488,18 +1528,24 @@ export class PluginDetailDrawer {
 			let md = "";
 			let usedUrl = url;
 			for (const fileName of fileNameCandidates) {
-				const candidateUrl = buildReadmeUrl(p.repo, {
-					source: this.plugin.settings.mirrorSource,
-					customBase: this.plugin.settings.mirrorCustomBase,
-				}, fileName);
-				const resp = await requestUrl({ url: candidateUrl, method: "GET", throw: false });
-				if (resp.status === 200) {
-					md = resp.text || "";
-					usedUrl = candidateUrl;
-					break;
+				// 规范 URL 交给自适应数据源：默认直连，受限时自动降级并记忆加速通道
+				const candidateUrl = buildReadmeUrl(p.repo, { source: "direct" }, fileName);
+				let status = 0;
+				try {
+					const { response: resp } = await fetchCanonical(candidateUrl, { method: "GET" });
+					status = resp.status;
+					if (status === 200) {
+						md = typeof resp.text === "string" ? resp.text : "";
+						usedUrl = candidateUrl;
+						break;
+					}
+				} catch (e: unknown) {
+					const m = String(e).match(/HTTP (\d{3})/);
+					if (!m) throw e;
+					status = Number(m[1]);
 				}
 				// 401/403/404 等继续尝试下一候选；其它网络错误直接跳出走降级
-				if (resp.status >= 400 && resp.status < 500 && resp.status !== 401 && resp.status !== 403) {
+				if (status >= 400 && status < 500 && status !== 401 && status !== 403) {
 					// 4xx 属资源类错误（404 最常见），继续下一候选
 					continue;
 				}
@@ -1525,9 +1571,9 @@ export class PluginDetailDrawer {
 			loading.remove();
 			const info = classifyNetworkError(e);
 			const box = container.createDiv({ cls: "pt-detail-readme-error" });
-			// 被墙/访问受限时明确提示切换镜像源（国内用户最常见场景）
+			// 被墙/访问受限时明确提示可重新探测数据源（国内用户最常见场景）
 			const hint = info.suggestMirror
-				? `${this.t("error.title")} README：${info.message}（当前直连 GitHub 受限，可在设置中切换镜像源后重试）`
+				? `${this.t("error.title")} README：${info.message}（已尝试自动加速通道仍失败，可在设置中重新探测数据源或配置自定义镜像源）`
 				: `${this.t("error.title")} README：${info.message}`;
 			box.createDiv({
 				cls: "pt-detail-readme-empty",
@@ -1556,7 +1602,7 @@ export class PluginDetailDrawer {
 			}
 			const mirrorBtn = actions.createEl("button", {
 				cls: "pt-detail-btn",
-				text: this.t("error.mirror"),
+				text: this.t("error.mirrorSettings"),
 			});
 			mirrorBtn.addEventListener("click", () => {
 				const setting = asAppInternals(this.app).setting;
@@ -1573,17 +1619,77 @@ export class PluginDetailDrawer {
 	 */
 	private renderReadme(container: HTMLElement, md: string, repo: string) {
 		container.empty();
+		this.disconnectReadmeImgObserver();
 		this.renderComp?.unload();
 		this.renderComp = new Component();
 		// 相对路径 → 绝对地址（图片走 raw、链接走 blob）；绝对地址/锚点原样保留
 		const rewritten = repo ? rewriteReadmeUrls(md, repo) : md;
-		void MarkdownRenderer.render(
-			this.app,
-			rewritten,
-			container,
-			`https://github.com/${repo}/blob/HEAD/`,
-			this.renderComp
-		);
+		// 图片由浏览器直接加载，不走 fetchCanonical：按当前生效通道改写 raw 图片地址，
+		// 避免无梯子时几十张图全部直连失败 / 长时间挂起
+		const adapted = rewriteReadmeImageUrls(rewritten, getDataSourceClient().getState());
+
+		// ── 图片布局稳定化（根治滚动被顶回去）──
+		// README 图片没有固有尺寸：加载前高度为 0（或占位高度），加载完成后突变到实图
+		// 几百像素。21 张图陆续到达会把文档高度持续改掉几千像素——视口上方的变化被
+		// 滚动锚定抵消/顶掉，视口内的变化直接把正在读的正文推走，用户手感就是
+		// 「README 出来后一段时间很难滚动」。这里先按图片头部解析真实宽高并写进
+		// <img width height>，浏览器从第一帧起按真实宽高比预留盒子，图片加载完成
+		// 不再触发布局位移（也不再需要 min-height 硬占位那种会把徽章撑成 96px 的补丁）。
+		const sizes = new Map<string, ImageSize>();
+		const decorate = (img: HTMLImageElement) => {
+			img.decoding = "async";
+			for (const key of [img.getAttribute("src"), img.src]) {
+				if (!key) continue;
+				const size = sizes.get(key);
+				if (!size) continue;
+				if (img.getAttribute("width") !== String(size.width)) {
+					img.setAttribute("width", String(size.width));
+				}
+				if (img.getAttribute("height") !== String(size.height)) {
+					img.setAttribute("height", String(size.height));
+				}
+				break;
+			}
+		};
+		const scan = (root: ParentNode) => {
+			root.querySelectorAll("img").forEach((img) => decorate(img as HTMLImageElement));
+		};
+		for (const url of extractImageUrls(adapted)) {
+			void fetchReadmeImageSize(url).then((size) => {
+				if (!size) return;
+				sizes.set(url, size);
+				if (!container.isConnected) return;
+				scan(container);
+			});
+		}
+		// MarkdownRenderer 的节点可能晚于 render 的 promise 才插入（实测缓存 README 时
+		// 出现过 .then 早于 img 节点插入），故用 MutationObserver 兜底：后到的 img 同样
+		// 补上尺寸与异步解码。
+		const observer = new MutationObserver((records) => {
+			for (const rec of records) {
+				for (const node of Array.from(rec.addedNodes)) {
+					if (!(node instanceof HTMLElement)) continue;
+					if (node.tagName === "IMG") decorate(node as HTMLImageElement);
+					else scan(node);
+				}
+			}
+		});
+		observer.observe(container, { childList: true, subtree: true });
+		this._readmeImgObserver = observer;
+		scan(container);
+
+		void Promise.resolve(
+			MarkdownRenderer.render(
+				this.app,
+				adapted,
+				container,
+				`https://github.com/${repo}/blob/HEAD/`,
+				this.renderComp
+			)
+		).then(() => {
+			if (!this.drawerEl) return;
+			scan(container);
+		});
 	}
 
 	/** 切换回原文 / 翻译 */

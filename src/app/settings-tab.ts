@@ -21,6 +21,7 @@ import { CssSnippetSettingsList } from "@ui/settings/css-snippet-settings-list";
 import { localPhaseMs, PHASE, type SearchTimingSnapshot } from "@domain/search/search-timing";
 import type { SearchMatchDiagnosticsSnapshot } from "@domain/search/query-intent";
 import { ConfirmModal } from "@ui/modals/confirm-modal";
+import { getSourceById, migrateMirrorSource } from "@data/net/data-source";
 
 export class TranslatorSettingTab extends PluginSettingTab {
 	private plugin: ChinesePluginMarket;
@@ -347,22 +348,27 @@ export class TranslatorSettingTab extends PluginSettingTab {
 						control: {
 							type: "dropdown",
 							key: "mirrorSource",
-							defaultValue: "github",
+							defaultValue: "auto",
 							options: {
-								jsdelivr: this.t("settings.mirror.jsdelivr"),
-								github: this.t("settings.mirror.github"),
+								auto: this.t("settings.mirror.auto"),
+								direct: this.t("settings.mirror.direct"),
 								custom: this.t("settings.mirror.custom"),
 							},
 						},
 					},
 					{
+						name: this.t("settings.mirror.status"),
+						desc: this.t("settings.mirror.status.desc"),
+						render: (setting) => this.renderDataSourceStatus(setting),
+					},
+					{
 						name: this.t("settings.mirror.customBase"),
 						desc: this.t("settings.mirror.customBase.desc"),
-						visible: () => s.mirrorSource === "custom",
+						visible: () => s.mirrorSource !== "direct",
 						control: {
 							type: "text",
 							key: "mirrorCustomBase",
-							placeholder: "https://...",
+							placeholder: "https://... 或 https://gh-proxy.com/{url}",
 						},
 					},
 				],
@@ -1124,6 +1130,12 @@ export class TranslatorSettingTab extends PluginSettingTab {
 			default:
 				s[key] = value;
 		}
+		if (key === "mirrorSource") {
+			this.plugin.dataSourceClient.setMode(migrateMirrorSource(value));
+		}
+		if (key === "mirrorCustomBase") {
+			this.plugin.dataSourceClient.setCustomBase(typeof value === "string" ? value : "");
+		}
 		if (key === "secretId" || key === "secretKey" || key === "region") {
 			this.syncTranslatorApiConfig();
 		}
@@ -1153,6 +1165,26 @@ export class TranslatorSettingTab extends PluginSettingTab {
 			}
 		}
 		return this.plugin.flushSaveSettings();
+	}
+
+	/** 展示当前生效的自适应数据通道，并提供「重新探测」清记忆入口 */
+	private renderDataSourceStatus(setting: Setting): void {
+		const state = this.plugin.dataSourceClient.getState();
+		const active = state.stickyId
+			? (getSourceById(state.stickyId)?.label ?? state.stickyId)
+			: this.t("settings.mirror.direct");
+		setting.controlEl.createDiv({
+			cls: "pt-data-source-status",
+			text: this.t("settings.mirror.status.current", { source: active }),
+		});
+		setting.addButton((btn) =>
+			btn
+				.setButtonText(this.t("settings.mirror.reprobe"))
+				.onClick(() => {
+					this.plugin.dataSourceClient.resetProbe();
+					new Notice(this.t("settings.mirror.reprobe.done"));
+				})
+		);
 	}
 
 	/** 渲染自托管翻译源列表（增/删/改行） */

@@ -3,8 +3,8 @@
  * 纯函数，零依赖，便于单元测试。
  */
 
-/** 镜像源类型 */
-export type MirrorSource = "github" | "jsdelivr" | "ghproxy" | "custom";
+/** 镜像源类型（auto/direct 为新版自适应数据源模式；其余为兼容旧设置与纯函数映射） */
+export type MirrorSource = "auto" | "direct" | "github" | "jsdelivr" | "ghproxy" | "custom";
 
 /** 镜像配置 */
 export interface MirrorConfig {
@@ -39,6 +39,8 @@ export function resolveUrl(rawUrl: string, mirror: MirrorConfig): string {
 		case "custom":
 			if (!mirror.customBase) return rawUrl;
 			return `${mirror.customBase.replace(/\/$/, "")}/${owner}/${repo}/${ref}/${path}`;
+		case "auto":
+		case "direct":
 		case "github":
 		default:
 			return rawUrl;
@@ -113,16 +115,24 @@ export function classifyNetworkError(err: unknown): NetworkErrorInfo {
 				: JSON.stringify(err);
 	const msg = raw.toLowerCase();
 
-	if (/timeout|etimedout|超时/.test(msg)) {
+	if (/timeout|etimedout|超时|net::err_connection_timed_out|net::err_timed_out/.test(msg)) {
 		return { kind: "timeout", message: "请求超时，请检查网络后重试" };
 	}
-	if (/enotfound|eai_again|dns|getaddrinfo/.test(msg)) {
+	if (/enotfound|eai_again|dns|getaddrinfo|net::err_name_not_resolved/.test(msg)) {
 		return { kind: "dns", message: "无法解析域名（DNS 失败），请检查网络连接" };
+	}
+	// Electron/Chromium 的 net::ERR_* 网络栈错误（无梯子时常见 ERR_CONNECTION_REFUSED）
+	if (/net::err_/.test(msg)) {
+		return {
+			kind: "blocked",
+			message: "无法访问 GitHub，可能是网络受限。可点「重新探测数据源」或配置自定义镜像",
+			suggestMirror: true,
+		};
 	}
 	if (/403|404|blocked|被墙|network|raw\.githubusercontent/.test(msg)) {
 		return {
 			kind: "blocked",
-			message: "无法访问 GitHub，可能是网络受限。建议切换到 jsDelivr 镜像后重试",
+			message: "无法访问 GitHub，可能是网络受限。可点「重新探测数据源」或配置自定义镜像",
 			suggestMirror: true,
 		};
 	}

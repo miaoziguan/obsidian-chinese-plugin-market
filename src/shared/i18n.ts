@@ -157,7 +157,9 @@ export const STRINGS = {
 
 	},
 	"error.retry": { zh: "重试" },
-	"error.mirror": { zh: "切换镜像并重试" },
+	"error.mirror": { zh: "重新探测数据源并重试" },
+	"error.mirrorSettings": { zh: "数据源设置" },
+	"error.activeSource": { zh: "（当前生效通道：{source}，可点「重新探测」）" },
 	"error.guide": { zh: "返回搜索引导" },
 
 	// 加载进度（UX: 分阶段提示，减少等待焦虑）
@@ -365,7 +367,7 @@ export const STRINGS = {
 	"settings.engineAndAi": { zh: "翻译引擎" },
 	"settings.engineAndAi.desc": { zh: "翻译引擎配置（批量词典、MyMemory、腾讯 API）。" },
 	"settings.dataSource": { zh: "数据源" },
-	"settings.dataSource.desc": { zh: "选择插件列表的镜像数据源；自建/代理场景可填自定义镜像地址。" },
+	"settings.dataSource.desc": { zh: "插件列表 / 统计 / README / 安装与更新统一走自适应数据源：默认直连 GitHub，受限时自动降级到加速通道。" },
 	"settings.cacheQuality": { zh: "缓存与质量" },
 	// AI 能力
 	"settings.ai.title": { zh: "AI 能力" },
@@ -565,18 +567,24 @@ export const STRINGS = {
 	"settings.baidu.appId.desc": { zh: "百度翻译开放平台分配的 APP ID" },
 	"settings.baidu.key": { zh: "密钥" },
 	"settings.baidu.key.desc": { zh: "百度翻译开放平台分配的密钥（Secret Key）" },
-	"settings.mirror": { zh: "数据源镜像" },
+	"settings.mirror": { zh: "数据源模式" },
 	"settings.mirror.desc": {
-		zh: "默认使用 GitHub 原始源。若访问受限，可手动切换到 jsDelivr 等镜像源；插件列表 / 统计 / README 均走对应镜像源。",
-
+		zh: "默认直连 GitHub 原始源；仅当直连受限时才按能力自动尝试内置加速通道并记住可用通道，不改动你的设置。安装插件的 main.js 在直连不可用时也会经加速通道转发（第三方），届时会显式提示。",
 	},
+	"settings.mirror.auto": { zh: "自动（直连优先，失败加速）" },
+	"settings.mirror.direct": { zh: "始终直连 GitHub" },
 	"settings.mirror.github": { zh: "GitHub 原始" },
 	"settings.mirror.jsdelivr": { zh: "jsDelivr" },
 	"settings.mirror.custom": { zh: "自定义" },
 	"settings.mirror.ghproxy": { zh: "gh-proxy（GitHub 加速代理）" },
-	"settings.mirror.customBase": { zh: "自定义镜像地址" },
+	"settings.mirror.status": { zh: "当前生效通道" },
+	"settings.mirror.status.desc": { zh: "自动模式下显示最近一次实际命中的通道；点击按钮可清除记忆并重新从直连探测。" },
+	"settings.mirror.status.current": { zh: "当前生效：{source}" },
+	"settings.mirror.reprobe": { zh: "重新探测" },
+	"settings.mirror.reprobe.done": { zh: "已清除通道记忆，下次请求将从 GitHub 直连重新探测" },
+	"settings.mirror.customBase": { zh: "自定义 / 备用镜像地址" },
 	"settings.mirror.customBase.desc": {
-		zh: "仅当镜像源选「自定义」时生效，替换 https://raw.githubusercontent.com 部分（保留 /<owner>/<repo>/<ref>/<path>）。",
+		zh: "「自动」模式下作为附加备用通道；选「自定义」时作为主源。支持 https://mirror.example.com（替换 raw 域名）或含 {url} 的代理模板（如 https://gh-proxy.com/{url}，可覆盖安装资产）。",
 	},
 
 	// 默认偏好

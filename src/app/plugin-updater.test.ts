@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from "vitest";
 import { Platform, requestUrl, requireApiVersion } from "obsidian";
+import { setHttpClient, resetHttpClient } from "@data/net/http-port";
+import { ObsidianHttpClient } from "@app/obsidian-adapters";
 import { buildManifestUrl } from "@domain/compare/plugin-insight";
 import {
 	tagVariants,
@@ -54,6 +56,9 @@ const mkApp = (plugins: unknown, adapterOver: Record<string, unknown> = {}) => (
 	},
 	plugins,
 }) as unknown as import("obsidian").App;
+
+beforeAll(() => setHttpClient(new ObsidianHttpClient()));
+afterAll(() => resetHttpClient());
 
 beforeEach(() => {
 	vi.clearAllMocks();

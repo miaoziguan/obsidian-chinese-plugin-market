@@ -4,12 +4,13 @@
  * 拉取社区插件列表、stats 合并、分页/增量加载与视图级缓存状态管理。
  */
 
-import { Notice, requestUrl } from "obsidian";
+import { Notice } from "obsidian";
 import { logger } from "@shared/logger";
 import { cleanChineseSpaces, isListStale, computePluginDelta } from "@shared/utils";
 import { type PluginInfo, type TranslateResult } from "@domain/catalog/translator";
-import { resolveUrl, classifyNetworkError, type MirrorConfig } from "@domain/catalog/mirror";
-import { fetchPluginStats, PLUGIN_STATS_URL } from "@domain/catalog/stats";
+import { classifyNetworkError, type MirrorConfig } from "@domain/catalog/mirror";
+import { parseStatsJson, PLUGIN_STATS_URL } from "@domain/catalog/stats";
+import { fetchCanonical, getDataSourceClient } from "@data/net/data-source-client";
 import { formatRelativeTime, type I18nKey } from "@shared/i18n";
 import { requestIdle, cancelIdle } from "@shared/platform";
 import { prepareSearchPlugins } from "@domain/search/search-plugins";
@@ -139,6 +140,186 @@ function updateTMProgressHint(ctx: ViewContext, hint: HTMLElement | null) {
 	});
 }
 
+/** 缓存先出时的后台刷新门槛：6h 内的缓存视为足够新鲜，避免每次重启重复拉 3.8MB */
+export const BACKGROUND_REFRESH_TTL_MS = 6 * 60 * 60 * 1000;
+const backgroundRefreshing = new WeakSet<ViewContext>();
+
+interface FinalizeDataOptions {
+	/** 是否来自刚拉取的最新网络数据（决定 reportNewPluginDelta / lastListFetchAt / embedding 预建） */
+	fresh: boolean;
+	progressHint: HTMLElement | null;
+	/** 失败兜底缓存时的 Notice 文案；缓存先出时为 undefined（静默） */
+	cacheNotice?: string;
+	/** 是否在末尾触发 stats 刷新（后台刷新时 false，避免重复拉 3.5MB stats） */
+	fireStatsRefresh?: boolean;
+	/** 顶部统计条容器（可选，用于展示插件数/词典数） */
+	statsEl?: HTMLElement | null;
+}
+
+/** 统一在线成功 / 缓存先出 / 网络失败三条路径的数据后处理与渲染 */
+async function finalizeDataLoad(
+	ctx: ViewContext,
+	data: PluginInfo[],
+	opts: FinalizeDataOptions
+): Promise<void> {
+	const { fresh, progressHint } = opts;
+	// 拉取成功后缓存到本地（离线重启时秒开，不受网络影响）
+	// 性能：写独立文件而非内嵌 data.json（1.6MB 大对象曾拖慢每一次防抖保存）
+	if (fresh) void ctx.savePluginListCache(data);
+	ctx.plugins = data;
+	ctx.buildAuthorFacet();
+	if (fresh) {
+		// 动态向量索引：列表更新后防抖触发后台增量重建（只 embed 新增/变化条目）
+		ctx.plugin.scheduleIndexRefresh("列表更新");
+		ctx.lastListFetchAt = Date.now();
+	}
+	ctx.applyAIConfig();
+	if (opts.cacheNotice) new Notice(opts.cacheNotice);
+	if (progressHint) progressHint.textContent = fresh ? ctx.t("loading.translating") : "（使用本地缓存）";
+
+	// 等待 vault 翻译记忆回灌完成（scanVaultTM→tmApproved），
+	// 否则下面的 computeCoverage / mergeOffline 会在 tmApproved 为空时兜底，
+	// 命中不到已采纳译名（表现为「卡片没加载库里的翻译数据」）。
+	// 同时实时轮询 tmProgress 刷新加载提示（即使回灌在视图打开前已完成，
+	// 也保留一段最小可见时长，让用户看到数据处理动态而非一闪而过）。
+	// 200ms 足够让人眼感知「在处理」，又不会让实际已完成的回灌空等多余时间。
+	const t0 = performance.now();
+	const minVisibleUntil = Date.now() + 200;
+	const tmProgressTimer = window.setInterval(() => {
+		updateTMProgressHint(ctx, progressHint);
+	}, 100);
+	try {
+		// 安全阀：即便 tmApprovedReady 因底层 IO 卡死未 resolve，也最多等 15s，
+		// 超时即降级继续（无 vault 译名兜底），杜绝首屏永久停留在加载页。
+		await Promise.race([
+			ctx.plugin.tmApprovedReady,
+			new Promise<void>((r) => window.setTimeout(r, 15_000)),
+		]);
+		const waitMore = minVisibleUntil - Date.now();
+		if (waitMore > 0) await new Promise((r) => window.setTimeout(r, waitMore));
+	} finally {
+		window.clearInterval(tmProgressTimer);
+	}
+	const tTm = performance.now();
+	if (progressHint) progressHint.textContent = fresh ? ctx.t("loading.translating") : "（使用本地缓存）";
+	// 计算并记录覆盖率快照（趋势追踪：跨版本对比）。
+	const td = ctx.translator.getData();
+	const covStat = computeCoverage(new Set(data.map((p) => p.id)), ctx.translator.tmApproved, td.cache);
+	ctx.translator.recordCoverage(covStat, ctx.manifest.version);
+	ctx.saveTranslatorData();
+	const tCov = performance.now();
+
+	// 同步合并已缓存的 stats（首屏不空白）并快照已安装状态。
+	// PERF（方案 2）：原「最多等 8s」会把首屏死死钉住——cachedStats 的赋值原先卡在
+	// initDeferredLoad 的 `await Promise.all([...])` 之后，必须等最慢的 loadVectorIndex
+	// 完成，而首屏文案却停在「合并离线翻译词典」，表面像词典合并慢，实为空转等向量索引。
+	// 现在 stats/trending 已改为「就绪即赋值」的独立 .then，首屏只等一个极短窗口；
+	// 超时不再阻塞，交给下方已有的 fetchStatsAndMerge 异步补齐。
+	if (progressHint && fresh) progressHint.textContent = ctx.t("loading.stats");
+	const deadline = Date.now() + 300;
+	while (!ctx.cachedStats && Date.now() < deadline) {
+		await new Promise((r) => window.setTimeout(r, 50));
+	}
+	const tStatsWait = performance.now();
+	if (!ctx.cachedStats) {
+		try {
+			const reloaded = await ctx.loadStatsCache();
+			if (reloaded) ctx.cachedStats = reloaded;
+		} catch { /* 忽略，交给后续 fetchStatsAndMerge 兜底 */ }
+	}
+	ctx.mergeStatsFromCache();
+	ctx.snapshotInstalled();
+
+	await ctx.translator.loadDeviceTranslations?.(data);
+	const { results: offline } = ctx.translator.mergeOffline(data);
+	ctx.translatedResults = offline;
+	if (fresh) {
+		logger.debug(
+			`[Chinese Plugin Market] 首屏耗时 tmReady=${Math.round(tTm - t0)}ms` +
+				` coverage=${Math.round(tCov - tTm)}ms` +
+				` waitStats=${Math.round(tStatsWait - tCov)}ms` +
+				` mergeOffline=${Math.round(performance.now() - tStatsWait)}ms` +
+				` total=${Math.round(performance.now() - t0)}ms` +
+				` plugins=${data.length} statsHit=${!!ctx.cachedStats}`,
+		);
+	}
+	// 离线命中（bulk/user）已写入 cache，落盘一次供下次秒开
+	ctx.saveTranslatorData();
+	if (fresh) {
+		// 新增插件翻译增量感知：本地 diff「本次新冒出的插件」并提示（产品改进 #16）
+		ctx.reportNewPluginDelta(data, ctx.translatedResults);
+		// 把刚更新的「已见插件」集合落盘，跨会话重启后增量提示仍准确
+		ctx.saveTranslatorData();
+	}
+
+	if (opts.statsEl && fresh) {
+		opts.statsEl.empty();
+		const s1 = opts.statsEl.createSpan({ cls: "pt-stat" });
+		s1.append(ctx.t("stats.plugins") + " ", createStrong(String(data.length)));
+		if (td.cache && Object.keys(td.cache).length > 0) {
+			const s2 = opts.statsEl.createSpan({ cls: "pt-stat" });
+			s2.append(ctx.t("stats.cache") + " ", createStrong(
+				String(Object.keys(td.cache).length)
+			));
+		}
+	}
+
+	ctx.dataLoaded = true;
+	if (fresh) {
+		// 记录本次成功拉取时间，供 TTL 自动失效判断（保证看到新上架插件）
+		ctx.lastListFetchAt = Date.now();
+		// A+B 预建：若用户已选「本地 embedding」且尚未建索引，数据就绪后后台自动预建一次
+		// （仅对显式选了本地语义的用户生效，避免给默认 keyword/AI 用户强塞 110MB 模型）
+		if (ctx.settings.embeddingSource === "local") {
+			void ctx.buildLocalIndex(false).catch(() => {});
+			// 预热本地模型：即使索引已从 SQLite 加载（buildLocalIndex 幂等跳过），
+			// 也提前加载模型，让首次搜索免冷启动
+			ctx.warmupLocalEmbedding();
+		}
+		ctx.updateRefreshTooltip();
+	}
+	// 预计算搜索索引（小写 blob），供后续过滤复用
+	ctx.buildSearchIndex();
+	// 数据已就绪：重渲染作者 facet 并按当前模式刷新显隐
+	ctx.renderAuthorFacet();
+	ctx.updateFacetVisibility();
+
+	// 数据已就绪，进入「渲染」阶段：先切换 loading 文案，再让浏览器 paint 一帧
+	// （避免渲染文案被 rAF 瞬间覆盖而不可见），最后才真正渲染列表。
+	if (progressHint) progressHint.textContent = ctx.t("loading.rendering");
+	await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+	// 立即渲染列表（含官方推荐 featured 区），不依赖后续 stats 网络请求
+	ctx.scheduleRender();
+
+	// 异步非阻塞刷新最新 stats（失败记录日志，不阻断主列表；回来再 render 一次合并）
+	if (opts.fireStatsRefresh !== false) {
+		void ctx.fetchStatsAndMerge()
+			.then(() => ctx.scheduleRender())
+			.catch((e2) => logger.warn("[Chinese Plugin Market] 异步刷新 stats 失败：", e2));
+	}
+}
+
+/** 后台静默刷新列表：不占用 dataLoading 锁，失败时静默保留当前缓存 */
+function startBackgroundListRefresh(ctx: ViewContext): void {
+	if (backgroundRefreshing.has(ctx) || ctx.dataLoading) return;
+	backgroundRefreshing.add(ctx);
+	const run = async () => {
+		const fresh = await ctx.fetchPlugins();
+		if (!fresh.length) return;
+		void ctx.savePluginListCache(fresh);
+		if (ctx.dataLoading) return; // 用户正在主动刷新，避免竞态覆盖
+		await finalizeDataLoad(ctx, fresh, {
+			fresh: true,
+			progressHint: null,
+			fireStatsRefresh: false,
+			statsEl: q(ctx.containerEl, ".pt-stats"),
+		});
+	};
+	void run()
+		.catch((e: unknown) => logger.warn("[Chinese Plugin Market] 后台刷新列表失败，继续使用本地缓存：", e))
+		.finally(() => backgroundRefreshing.delete(ctx));
+}
+
 export async function ensureDataLoaded(ctx: ViewContext) : Promise<boolean> {
 
 		if (ctx.dataLoaded) {
@@ -177,213 +358,34 @@ export async function ensureDataLoaded(ctx: ViewContext) : Promise<boolean> {
 			? q(ctx.scrollCardLayer, ".pt-empty-hint")
 			: null;
 		try {
-			// PERF 插桩：首屏分阶段耗时打点（定位加载页停留真因，见下方 logger.debug 汇总）
-			const t0 = performance.now();
-			let tFetch = t0;
-			let tTm = t0;
-			let tCov = t0;
-			let tStatsWait = t0;
-			// 首屏默认走 jsDelivr，但仍可能因网络/版本受限失败。
-			// 失败时按优先级自动探测其它镜像（jsDelivr→ghproxy→github），命中即用。
-			let data = await ctx.fetchPlugins();
-			tFetch = performance.now();
-			// 拉取成功后缓存到本地（离线重启时秒开，不受网络影响）
-			// 性能：写独立文件而非内嵌 data.json（1.6MB 大对象曾拖慢每一次防抖保存）
-		void ctx.savePluginListCache(data);
-		ctx.plugins = data;
-		ctx.buildAuthorFacet();
-		// 动态向量索引：列表更新后防抖触发后台增量重建（只 embed 新增/变化条目）
-		ctx.plugin.scheduleIndexRefresh("列表更新");
-		// 拉取成功：更新列表拉取时间戳（用于 TTL 判断）。
-		// plugin 级字段在 translator-view 的 ensureDataLoaded 落盘钩子里回写，
-		// 这里只更新 ctx 内存值；避免直接依赖 plugin 完整形状（DrawerHostPlugin 最小端口）。
-		ctx.lastListFetchAt = Date.now();
-	
-			ctx.applyAIConfig();
-			// UX: 拉取完成，进入翻译阶段
-			if (progressHint) progressHint.textContent = ctx.t("loading.translating");
-			// 等待 vault 翻译记忆回灌完成（scanVaultTM→tmApproved），
-			// 否则下面的 computeCoverage / mergeOffline 会在 tmApproved 为空时兜底，
-			// 命中不到已采纳译名（表现为「卡片没加载库里的翻译数据」）。
-			// 同时实时轮询 tmProgress 刷新加载提示（即使回灌在视图打开前已完成，
-			// 也保留一段最小可见时长，让用户看到数据处理动态而非一闪而过）。
-			// 200ms 足够让人眼感知「在处理」，又不会让实际已完成的回灌空等多余时间。
-			const minVisibleUntil = Date.now() + 200;
-			const tmProgressTimer = window.setInterval(() => {
-				updateTMProgressHint(ctx, progressHint);
-			}, 100);
-			try {
-				// 安全阀：即便 tmApprovedReady 因底层 IO 卡死未 resolve，也最多等 15s，
-				// 超时即降级继续（无 vault 译名兜底），杜绝首屏永久停留在加载页。
-				await Promise.race([
-					ctx.plugin.tmApprovedReady,
-					new Promise<void>((r) => window.setTimeout(r, 15_000)),
-				]);
-				const waitMore = minVisibleUntil - Date.now();
-				if (waitMore > 0) await new Promise((r) => window.setTimeout(r, waitMore));
-			} finally {
-				window.clearInterval(tmProgressTimer);
+			// 缓存先出（stale-while-revalidate）：本地已有列表时毫秒级渲染，
+			// 后台仅在缓存超过软 TTL 时静默刷新；无缓存才阻塞等网络。
+			const cachedList = await ctx.tryLoadCachedPluginList();
+			if (cachedList && cachedList.length > 0) {
+				await finalizeDataLoad(ctx, cachedList, { fresh: false, progressHint, statsEl: stats });
+				const staleAt = ctx.lastListFetchAt;
+				if (staleAt <= 0 || isListStale(staleAt, Date.now(), BACKGROUND_REFRESH_TTL_MS)) {
+					// 让出一帧先绘制缓存列表，并确保 finally 已释放 dataLoading 锁
+					window.setTimeout(() => startBackgroundListRefresh(ctx), 0);
+				}
+				return true;
 			}
-			tTm = performance.now();
-			if (progressHint) progressHint.textContent = ctx.t("loading.translating");
-			// 计算并记录覆盖率快照（趋势追踪：跨版本对比）。
-			// 已采纳译名（tmApproved，含原批量词典沉淀的 vault 笔记）作为开箱即用覆盖统计来源。
-			const td = ctx.translator.getData();
-			const covStat = computeCoverage(new Set(data.map((p) => p.id)), ctx.translator.tmApproved, td.cache);
-			ctx.translator.recordCoverage(covStat, ctx.manifest.version);
-			ctx.saveTranslatorData();
-			tCov = performance.now();
-
-			// 同步合并已缓存的 stats（首屏不空白）并快照已安装状态。
-			// PERF（方案 2）：原「最多等 8s」会把首屏死死钉住——cachedStats 的赋值原先卡在
-			// initDeferredLoad 的 `await Promise.all([...])` 之后，必须等最慢的 loadVectorIndex
-			// （sql.js WASM 初始化 + 数千向量反量化 + 归一化）完成，而首屏文案却停在
-			// 「合并离线翻译词典」，表面像词典合并慢，实为空转等向量索引。
-			// 现在 stats/trending 已改为「就绪即赋值」的独立 .then（见 plugin.initDeferredLoad），
-			// 首屏只需一个极短窗口即可命中；超时不再阻塞，交给下方已有的
-			// fetchStatsAndMerge 异步补齐（stats 非渲染必需，只影响 downloads/updated 两列）。
-			if (progressHint) progressHint.textContent = ctx.t("loading.stats");
-			const deadline = Date.now() + 300;
-			while (!ctx.cachedStats && Date.now() < deadline) {
-				await new Promise((r) => window.setTimeout(r, 50));
-			}
-			tStatsWait = performance.now();
-			if (!ctx.cachedStats) {
-				try {
-					const reloaded = await ctx.loadStatsCache();
-					if (reloaded) ctx.cachedStats = reloaded;
-				} catch { /* 忽略，交给后续 fetchStatsAndMerge 兜底 */ }
-			}
-			ctx.mergeStatsFromCache();
-			ctx.snapshotInstalled();
-
-			// 懒翻译（产品改进 #9）：首搜只【同步合并离线命中】立即出结果（毫秒级），
-			// 未命中项先给原文兜底渲染，真正的在线翻译推迟到「当前结果集可见时」按需进行。
-			await ctx.translator.loadDeviceTranslations?.(data);
-			const { results: offline } = ctx.translator.mergeOffline(data);
-			ctx.translatedResults = offline;
-			// PERF 插桩汇总：确认首屏真实耗时分布（重点看 waitStats 是否仍吃满）
-			logger.debug(
-				`[Chinese Plugin Market] 首屏耗时 fetch=${Math.round(tFetch - t0)}ms` +
-					` tmReady=${Math.round(tTm - tFetch)}ms` +
-					` coverage=${Math.round(tCov - tTm)}ms` +
-					` waitStats=${Math.round(tStatsWait - tCov)}ms` +
-					` mergeOffline=${Math.round(performance.now() - tStatsWait)}ms` +
-					` total=${Math.round(performance.now() - t0)}ms` +
-					` plugins=${data.length} statsHit=${!!ctx.cachedStats}`,
-			);
-			// 离线命中（bulk/user）已写入 cache，落盘一次供下次秒开
-			ctx.saveTranslatorData();
-
-		// 新增插件翻译增量感知：本地 diff「本次新冒出的插件」并提示（产品改进 #16）
-		ctx.reportNewPluginDelta(data, ctx.translatedResults);
-		// 把刚更新的「已见插件」集合落盘，跨会话重启后增量提示仍准确
-		ctx.saveTranslatorData();
-
-		if (stats) {
-			stats.empty();
-			const s1 = stats.createSpan({ cls: "pt-stat" });
-			s1.append(ctx.t("stats.plugins") + " ", createStrong(String(data.length)));
-			if (td.cache && Object.keys(td.cache).length > 0) {
-				const s2 = stats.createSpan({ cls: "pt-stat" });
-				s2.append(ctx.t("stats.cache") + " ", createStrong(
-					String(Object.keys(td.cache).length)
-				));
-			}
-		}
-
-			ctx.dataLoaded = true;
-			// 记录本次成功拉取时间，供 TTL 自动失效判断（保证看到新上架插件）
-			ctx.lastListFetchAt = Date.now();
-			// A+B 预建：若用户已选「本地 embedding」且尚未建索引，数据就绪后后台自动预建一次
-			// （仅对显式选了本地语义的用户生效，避免给默认 keyword/AI 用户强塞 110MB 模型）
-			if (ctx.settings.embeddingSource === "local") {
-				void ctx.buildLocalIndex(false).catch(() => {});
-				// 预热本地模型：即使索引已从 SQLite 加载（buildLocalIndex 幂等跳过），
-				// 也提前加载模型，让首次搜索免冷启动
-				ctx.warmupLocalEmbedding();
-			}
-			ctx.updateRefreshTooltip();
-			// 预计算搜索索引（小写 blob），供后续过滤复用
-			ctx.buildSearchIndex();
-		// 数据已就绪：重渲染作者 facet 并按当前模式刷新显隐
-		ctx.renderAuthorFacet();
-		ctx.updateFacetVisibility();
-
-		// 数据已就绪，进入「渲染」阶段：先切换 loading 文案，再让浏览器 paint 一帧
-		// （避免渲染文案被 rAF 瞬间覆盖而不可见），最后才真正渲染列表。三阶段
-		// （拉取列表 → 合并词典 → 渲染）文案清晰切换，降低「卡住」焦虑。
-		if (progressHint) progressHint.textContent = ctx.t("loading.rendering");
-		await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
-		// 立即渲染列表（含官方推荐 featured 区），不依赖后续 stats 网络请求
-		ctx.scheduleRender();
-
-		// 异步非阻塞刷新最新 stats（失败记录日志，不阻断主列表；回来再 render 一次合并）
-		void ctx.fetchStatsAndMerge()
-			.then(() => ctx.scheduleRender())
-			.catch((e2) => logger.warn("[Chinese Plugin Market] 异步刷新 stats 失败：", e2));
-
-		return true;
+			// 默认直连 GitHub，网络受限时由自适应数据源按能力降级到加速通道并记忆。
+			const data = await ctx.fetchPlugins();
+			await finalizeDataLoad(ctx, data, { fresh: true, progressHint, statsEl: stats });
+			return true;
 		} catch (e: unknown) {
 			// 网络失败时尝试从本地缓存恢复（离线应急，不阻断使用）
 			const cachedData = await ctx.tryLoadCachedPluginList();
 			if (cachedData && cachedData.length > 0) {
-				ctx.plugins = cachedData;
-				ctx.buildAuthorFacet();
-			ctx.applyAIConfig();
-			if (progressHint) progressHint.textContent = "（使用本地缓存）";
-			logger.warn("[Chinese Plugin Market] 网络不可用，已从本地缓存恢复插件列表（%d 个）。", cachedData.length);
-			// stale 优雅降级提示（对齐 better-store）：告知用户当前是缓存数据而非最新，
-			// 避免「列表为什么不更新」的困惑。有上次拉取时间则一并展示相对时间。
-			const staleAt = ctx.lastListFetchAt;
-			const staleHint = staleAt > 0
-				? `（${formatRelativeTime(staleAt, Date.now(), ctx.t)}）`
-				: "";
-			new Notice(`已使用本地缓存列表${staleHint}，网络恢复后自动刷新`);
-			// 等待 vault 翻译记忆回灌完成（同在线路径，避免 tmApproved 为空时兜底）
-			const minVisibleUntilOffline = Date.now() + 200;
-			const tmProgressTimerOffline = window.setInterval(() => {
-				updateTMProgressHint(ctx, progressHint);
-			}, 100);
-			try {
-				// 与在线路径对齐的安全阀：tmApprovedReady 若因底层 IO 卡住（见 plugin.ts 30s 兜底
-				// 前的窗口），离线路径也必须最多等 15s 就降级继续，否则首屏会停在加载页、
-				// 且下方 finally 的 clearInterval 得不到执行（100ms 定时器常驻刷提示）。
-				await Promise.race([
-					ctx.plugin.tmApprovedReady,
-					new Promise<void>((r) => window.setTimeout(r, 15_000)),
-				]);
-				const waitMoreOffline = minVisibleUntilOffline - Date.now();
-				if (waitMoreOffline > 0) await new Promise((r) => window.setTimeout(r, waitMoreOffline));
-			} finally {
-				window.clearInterval(tmProgressTimerOffline);
-			}
-			if (progressHint) progressHint.textContent = "（使用本地缓存）";
-		const td = ctx.translator.getData();
-			const covStat = computeCoverage(new Set(cachedData.map((p: PluginInfo) => p.id)), ctx.translator.tmApproved, td.cache);
-				ctx.translator.recordCoverage(covStat, ctx.manifest.version);
-				ctx.saveTranslatorData();
-				ctx.mergeStatsFromCache();
-				ctx.snapshotInstalled();
-				await ctx.translator.loadDeviceTranslations?.(cachedData);
-				const { results: offline } = ctx.translator.mergeOffline(cachedData);
-				ctx.translatedResults = offline;
-				ctx.saveTranslatorData();
-				ctx.reportNewPluginDelta(cachedData, ctx.translatedResults);
-				ctx.saveTranslatorData();
-			ctx.dataLoaded = true;
-			ctx.buildSearchIndex();
-			ctx.renderAuthorFacet();
-			ctx.updateFacetVisibility();
-			// 进入「渲染」阶段：切换 loading 文案并让浏览器 paint 一帧，避免被瞬间覆盖
-			if (progressHint) progressHint.textContent = ctx.t("loading.rendering");
-			await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
-			// 立即渲染（不依赖 stats 网络请求）
-			ctx.scheduleRender();
-			void ctx.fetchStatsAndMerge()
-				.then(() => ctx.scheduleRender())
-				.catch((e2) => logger.warn("[Chinese Plugin Market] 异步刷新 stats 失败：", e2));
-			return true;
+				const staleAt = ctx.lastListFetchAt;
+				const staleHint = staleAt > 0
+					? `（${formatRelativeTime(staleAt, Date.now(), ctx.t)}）`
+					: "";
+				const cacheNotice = `已使用本地缓存列表${staleHint}，网络恢复后自动刷新`;
+				logger.warn("[Chinese Plugin Market] 网络不可用，已从本地缓存恢复插件列表（%d 个）。", cachedData.length);
+				await finalizeDataLoad(ctx, cachedData, { fresh: false, progressHint, cacheNotice, statsEl: stats });
+				return true;
 			}
 
 			// 无缓存可用 → 显示错误
@@ -394,25 +396,41 @@ export async function ensureDataLoaded(ctx: ViewContext) : Promise<boolean> {
 				setListState(ctx, "error");
 				const err = ctx.scrollCardLayer.createDiv({ cls: "pt-error" });
 				err.createDiv({ cls: "pt-empty-title", text: ctx.t("error.title") });
-				const info = classifyNetworkError(e);
-				err.createDiv({
-					cls: "pt-empty-hint",
-					text: `${ctx.t("error.fetch")}${info.message}`,
-				});
-				// 提供明确的可恢复入口：重试按钮 + 回搜索引导
-				const actions = err.createDiv({ cls: "pt-error-actions" });
-				const retryBtn = actions.createEl("button", {
-					cls: "pt-guide-chip pt-error-retry",
-					text: ctx.t("error.retry"),
-				});
-				retryBtn.addEventListener("click", () => {
-					// 重置加载锁，复用当前搜索词重新发起
-					ctx.dataLoaded = false;
-					ctx.dataLoading = false;
-					void ctx.ensureDataLoaded().then((ok) => {
-						if (ok) ctx.scheduleRender();
-					}).catch((e) => logger.warn("[Chinese Plugin Market] 重试数据加载失败：", e));
-				});
+			const info = classifyNetworkError(e);
+			const active = getDataSourceClient().getState();
+			const activeLabel = active.stickyId
+				? ctx.t("error.activeSource", { source: active.stickyId })
+				: "";
+			err.createDiv({
+				cls: "pt-empty-hint",
+				text: `${ctx.t("error.fetch")}${info.message}${activeLabel}`,
+			});
+			// 提供明确的可恢复入口：重试 / 重新探测数据源 / 回搜索引导
+			const actions = err.createDiv({ cls: "pt-error-actions" });
+			const retryBtn = actions.createEl("button", {
+				cls: "pt-guide-chip pt-error-retry",
+				text: ctx.t("error.retry"),
+			});
+			retryBtn.addEventListener("click", () => {
+				// 重置加载锁，复用当前搜索词重新发起
+				ctx.dataLoaded = false;
+				ctx.dataLoading = false;
+				void ctx.ensureDataLoaded().then((ok) => {
+					if (ok) ctx.scheduleRender();
+				}).catch((e) => logger.warn("[Chinese Plugin Market] 重试数据加载失败：", e));
+			});
+			const reprobeBtn = actions.createEl("button", {
+				cls: "pt-guide-chip pt-error-mirror",
+				text: ctx.t("error.mirror"),
+			});
+			reprobeBtn.addEventListener("click", () => {
+				getDataSourceClient().resetProbe();
+				ctx.dataLoaded = false;
+				ctx.dataLoading = false;
+				void ctx.ensureDataLoaded().then((ok) => {
+					if (ok) ctx.scheduleRender();
+				}).catch((e) => logger.warn("[Chinese Plugin Market] 重新探测数据源失败：", e));
+			});
 				const guideBtn = actions.createEl("button", {
 					cls: "pt-guide-chip pt-error-guide",
 					text: ctx.t("error.guide"),
@@ -429,18 +447,20 @@ export async function ensureDataLoaded(ctx: ViewContext) : Promise<boolean> {
 		} finally {
 			ctx.dataLoading = false;
 		}
-	
+
 }
 
-export async function fetchPlugins(ctx: ViewContext): Promise<PluginInfo[]> {
-	const url = resolveUrl(PLUGINS_URL, ctx.mirrorConfig());
-	const response = (await Promise.race([
-		requestUrl({ url, method: "GET" }),
-		new Promise<never>((_, reject) =>
-			window.setTimeout(() => reject(new Error("timeout")), 4000)
-		),
-	])) as { json: unknown };
-	const arr = response.json as PluginInfo[];
+export async function fetchPlugins(_ctx: ViewContext): Promise<PluginInfo[]> {
+	// 规范 URL 交给自适应数据源：默认直连，受限时自动降级并记忆可用通道
+	const { response } = await fetchCanonical(PLUGINS_URL, { method: "GET" }, (r) => {
+		if (r.json !== undefined) return Array.isArray(r.json);
+		try {
+			return Array.isArray(JSON.parse(r.text));
+		} catch {
+			return false;
+		}
+	});
+	const arr = (Array.isArray(response.json) ? response.json : JSON.parse(response.text)) as PluginInfo[];
 	// 注入清单数组下标：官方把新插件追加到尾部，下标越大越新；
 	// 「最新发布」排序据此倒序（与官方「New」标签一致）。
 	return arr.map((p, i) => ({ ...p, listIndex: i }));
@@ -578,8 +598,8 @@ export async function fetchStatsAndMerge(ctx: ViewContext) : Promise<void> {
 		// 即便后续网络拉取失败也不会让「更新」等维度因 updated 缺失而筛空。
 		ctx.mergeStatsFromCache();
 		try {
-			const url = resolveUrl(PLUGIN_STATS_URL, ctx.mirrorConfig());
-			const map = await fetchPluginStats(url);
+			const { response } = await fetchCanonical(PLUGIN_STATS_URL, { method: "GET" });
+			const map = parseStatsJson(response.json);
 			ctx.statsMap = map;
 			ctx.mergeStatsIntoPlugins();
 			void ctx.saveStatsCache(map);

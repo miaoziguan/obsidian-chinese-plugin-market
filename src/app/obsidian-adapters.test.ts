@@ -70,6 +70,22 @@ describe("ObsidianHttpClient", () => {
 		await new ObsidianHttpClient().request({ url: "u" });
 		expect(reqUrl).toHaveBeenCalledWith({ url: "u", method: "GET", headers: undefined, body: undefined, throw: false });
 	});
+
+	it("非 JSON 文本响应（README/main.js）不因惰性 json getter 抛错", async () => {
+		// 真实 Obsidian requestUrl 的 json 是 getter，读取时 JSON.parse(text)
+		reqUrl.mockResolvedValue({
+			status: 200,
+			get json() {
+				return JSON.parse(this.text);
+			},
+			text: "# InkPages\n手写笔记插件",
+			headers: {},
+			arrayBuffer: new ArrayBuffer(0),
+		});
+		const r = await new ObsidianHttpClient().request({ url: "u" });
+		expect(r.text).toContain("# InkPages");
+		expect(r.json).toBeUndefined();
+	});
 });
 
 describe("ObsidianStoragePort", () => {

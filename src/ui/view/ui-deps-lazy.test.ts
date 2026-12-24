@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ensureDepsFor } from "@ui/view/deps-lazy";
-import { requestUrl } from "obsidian";
+import { fetchCanonical } from "@data/net/data-source-client";
 import { fetchManifest } from "@domain/compare/plugin-insight";
 import { detectDeps } from "@domain/deps/detect";
 import { logger } from "@shared/logger";
@@ -17,13 +17,13 @@ import { logger } from "@shared/logger";
  * 本文件自包含，不依赖插件实例；本轮绝不碰已有测试文件。
  */
 
-vi.mock("obsidian", () => ({ requestUrl: vi.fn() }));
+vi.mock("@data/net/data-source-client", () => ({ fetchCanonical: vi.fn() }));
 vi.mock("@domain/compare/plugin-insight", () => ({ fetchManifest: vi.fn() }));
 vi.mock("@domain/deps/detect", () => ({ detectDeps: vi.fn() }));
 vi.mock("@shared/logger", () => ({ logger: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 const mocked = {
-	requestUrl: vi.mocked(requestUrl),
+	requestUrl: vi.mocked(fetchCanonical),
 	fetchManifest: vi.mocked(fetchManifest),
 	detectDeps: vi.mocked(detectDeps),
 	logger,
@@ -88,7 +88,7 @@ describe("ensureDepsFor（deps-lazy.ts 整方法）", () => {
 	it("正常：拉 manifest+README → detectDeps → merge + 调试日志（40-60）", async () => {
 		const { ctx, graph } = makeCtx({ edgesOf: vi.fn(() => []) });
 		mocked.fetchManifest.mockResolvedValue({ dependencies: { "dep-a": "1.0.0" } } as never);
-		mocked.requestUrl.mockResolvedValue({ status: 200, text: "# install\nDepends on foo" } as never);
+		mocked.requestUrl.mockResolvedValue({ response: { status: 200, text: "# install\nDepends on foo" } } as never);
 		mocked.detectDeps.mockReturnValue([{ to: "foo" }] as never);
 		await ensureDepsFor(ctx, "h1", "owner/repo");
 		expect(mocked.detectDeps).toHaveBeenCalledWith(
@@ -102,8 +102,8 @@ describe("ensureDepsFor（deps-lazy.ts 整方法）", () => {
 		const { ctx } = makeCtx({ edgesOf: vi.fn(() => []) });
 		mocked.fetchManifest.mockResolvedValue({ dependencies: {} } as never);
 		mocked.requestUrl
-			.mockResolvedValueOnce({ status: 404, text: "" } as never)
-			.mockResolvedValueOnce({ status: 200, text: "fallback content" } as never);
+			.mockResolvedValueOnce({ response: { status: 404, text: "" } } as never)
+			.mockResolvedValueOnce({ response: { status: 200, text: "fallback content" } } as never);
 		mocked.detectDeps.mockReturnValue([] as never);
 		await ensureDepsFor(ctx, "fb1", "owner/repo");
 		expect(mocked.detectDeps).toHaveBeenCalledWith(expect.objectContaining({ readme: "fallback content" }));
@@ -112,7 +112,7 @@ describe("ensureDepsFor（deps-lazy.ts 整方法）", () => {
 	it("两份 README 都失败 → readme 为空串（44-54）", async () => {
 		const { ctx } = makeCtx({ edgesOf: vi.fn(() => []) });
 		mocked.fetchManifest.mockResolvedValue({ dependencies: {} } as never);
-		mocked.requestUrl.mockResolvedValue({ status: 500, text: "" } as never);
+		mocked.requestUrl.mockResolvedValue({ response: { status: 500, text: "" } } as never);
 		mocked.detectDeps.mockReturnValue([] as never);
 		await ensureDepsFor(ctx, "bf1", "owner/repo");
 		expect(mocked.detectDeps).toHaveBeenCalledWith(expect.objectContaining({ readme: "" }));
@@ -122,7 +122,7 @@ describe("ensureDepsFor（deps-lazy.ts 整方法）", () => {
 		const { ctx } = makeCtx({ edgesOf: vi.fn(() => []) });
 		const long = "x".repeat(10000);
 		mocked.fetchManifest.mockResolvedValue({ dependencies: {} } as never);
-		mocked.requestUrl.mockResolvedValue({ status: 200, text: long } as never);
+		mocked.requestUrl.mockResolvedValue({ response: { status: 200, text: long } } as never);
 		mocked.detectDeps.mockReturnValue([] as never);
 		await ensureDepsFor(ctx, "tr1", "owner/repo");
 		expect(mocked.detectDeps).toHaveBeenCalledWith(expect.objectContaining({ readme: long.slice(0, 5000) }));
@@ -131,7 +131,7 @@ describe("ensureDepsFor（deps-lazy.ts 整方法）", () => {
 	it("detectDeps 返回空 → 不写图（57-60）", async () => {
 		const { ctx, graph } = makeCtx({ edgesOf: vi.fn(() => []) });
 		mocked.fetchManifest.mockResolvedValue({ dependencies: {} } as never);
-		mocked.requestUrl.mockResolvedValue({ status: 200, text: "x" } as never);
+		mocked.requestUrl.mockResolvedValue({ response: { status: 200, text: "x" } } as never);
 		mocked.detectDeps.mockReturnValue([] as never);
 		await ensureDepsFor(ctx, "em1", "owner/repo");
 		expect(graph.merge).not.toHaveBeenCalled();
