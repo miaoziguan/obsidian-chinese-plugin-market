@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * CHANGELOG 自动化维护（参考 WorkBuddy Code 发行说明格式：版本号 + 日期 + 新增功能 / 体验优化 / BUG修复）。
+ * CHANGELOG 自动化维护（版本号 + 日期 + 新增功能 / 体验优化 / BUG修复）。
  *
  * 用法：
  *   npm run changelog                        # 为 manifest.json 版本补写 CHANGELOG.md 顶部条目（不覆盖已有条目）

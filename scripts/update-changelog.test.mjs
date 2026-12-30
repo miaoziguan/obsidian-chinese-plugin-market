@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { formatEntry, extractEntry } from "./update-changelog.mjs";
 
-test("formatEntry 按 WorkBuddy Code 三段式分组并跳过纯版本维护提交", () => {
+test("formatEntry 按新增功能 / 体验优化 / BUG修复分组并跳过纯版本维护提交", () => {
 	const entry = formatEntry("2.68.32", "2026-12-30", [
 		"feat(search): 支持按分类筛选",
 		"fix(ui): 修复卡片标题重叠",
