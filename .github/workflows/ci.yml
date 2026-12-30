@@ -18,6 +18,9 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: npm run lint
+      # 版本 bump 必须同步维护 CHANGELOG.md 条目（发行说明直接取自该文件）
+      - run: npm run test:changelog
+      - run: node scripts/update-changelog.mjs --check
 
   test:
     name: test

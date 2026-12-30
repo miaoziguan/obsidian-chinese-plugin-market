@@ -10,9 +10,10 @@
  * 前置：已 `pnpm build` 产出 main.js；且已 `git push` 代码。
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
@@ -74,7 +75,13 @@ for (const f of assets) {
   }
 }
 
-// 5. 推送 tag 并创建 release
+// 5. 校验 CHANGELOG 条目并生成发行说明（与 release.yml 同一口径）
+run("node", ["scripts/update-changelog.mjs", "--check", tag]);
+const notesFile = join(tmpdir(), "cpm-release-notes.md");
+const notes = run("node", ["scripts/update-changelog.mjs", "--print", tag]);
+writeFileSync(notesFile, notes + "\n");
+
+// 6. 推送 tag 并创建 release
 run("git", ["push", "origin", tag]);
 console.log(`→ 已推送 tag ${tag}`);
 
@@ -84,8 +91,8 @@ run("gh", [
   tag,
   "--title",
   tag,
-  "--notes",
-  `Release ${tag}`,
+  "--notes-file",
+  notesFile,
   ...assets,
 ]);
 console.log(`✓ Release ${tag} 创建成功: https://github.com/miaoziguan/obsidian-chinese-plugin-market/releases/tag/${tag}`);

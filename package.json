@@ -1,6 +1,6 @@
 {
   "name": "chinese-plugin-market",
-  "version": "2.68.31",
+  "version": "2.68.32",
   "packageManager": "pnpm@10.34.5",
   "description": "中文区 Obsidian 社区插件搜索：输入关键词即可检索并展示翻译后的插件卡片，支持 AI 语义 / 名称 / 作者搜索。默认不加载列表，搜索时才出结果。",
   "main": "main.js",
@@ -18,7 +18,9 @@
     "sync": "./sync.sh",
     "gen-tags": "esbuild scripts/gen-tags.ts --bundle --platform=node --format=esm --external:undici --outfile=scripts/gen-tags.mjs && node scripts/gen-tags.mjs",
     "check-dict": "esbuild scripts/check-dict-delta.ts --bundle --platform=node --format=esm --outfile=scripts/check-dict-delta.mjs && node scripts/check-dict-delta.mjs",
-    "release": "node scripts/release.mjs"
+    "release": "node scripts/release.mjs",
+    "changelog": "node scripts/update-changelog.mjs",
+    "test:changelog": "node --test scripts/update-changelog.test.mjs"
   },
   "keywords": [],
   "author": "羽鳞君",

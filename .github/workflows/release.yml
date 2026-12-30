@@ -34,6 +34,14 @@ jobs:
       - name: 单元测试
         run: npm test
 
+      - name: 校验并读取 CHANGELOG 发行说明
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          node scripts/update-changelog.mjs --check "$TAG"
+          node scripts/update-changelog.mjs --print "$TAG" > /tmp/release-notes.md
+          cat /tmp/release-notes.md
+
       - name: 收集发布产物
         # 必须包含运行时资产：embedding-worker.bundle.js（worker 源码，app 层按路径读取）、
         # sql-wasm.wasm（SQLite 向量库）、ort-wasm-simd-threaded.jsep.wasm（ONNX 运行时）。
@@ -61,6 +69,6 @@ jobs:
           fi
           gh release create "$TAG" \
             --title "$TAG · CI 构建" \
-            --notes "由 CI 自动构建并附构建来源证明（artifact attestations）。" \
+            --notes-file /tmp/release-notes.md \
             dist/main.js dist/manifest.json dist/styles.css dist/versions.json \
             dist/embedding-worker.bundle.js dist/sql-wasm.wasm dist/ort-wasm-simd-threaded.jsep.wasm
