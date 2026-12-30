@@ -25,6 +25,8 @@ import type { ManageStorePort } from "./manage-store";
 const OWNED_ATTR = "data-cpm-owned";
 const ROW_OWNER = "plugin-row";
 const ENHANCED_ATTR = "data-cpm-enhanced";
+/** 该行名称曾被还原成英文原名（退出并列模式时要写回译文） */
+const RESTORED_ATTR = "data-cpm-name-restored";
 const FILTERED_CLASS = "cpm-filtered-out";
 /** 隐藏原生搜索框用的类（display 切换应走类而非内联样式，符合插件规范） */
 const HIDDEN_SEARCH_CLASS = "cpm-native-search-hidden";
@@ -110,6 +112,21 @@ export class PluginListEnhancer {
 		this.applyFilters(rows);
 	}
 
+	/**
+	 * 只同步译名小字（后台补翻完成时调用）。
+	 * 不重建行、不动备注编辑框，避免用户正在写备注时被刷新打断。
+	 */
+	refreshNameTranslations(): void {
+		if (!this.listGroupEl) return;
+		for (const rowEl of this.getRows(this.listGroupEl)) {
+			const id = rowEl.dataset.pluginId;
+			const infoEl = rowEl.querySelector<HTMLElement>(".setting-item-info");
+			const nameEl = rowEl.querySelector<HTMLElement>(".setting-item-name");
+			if (!id || !infoEl || !nameEl) continue;
+			this.syncNameTranslation(rowEl, infoEl, id, this.plainText(nameEl));
+		}
+	}
+
 	// ── 定位 ──
 
 	private findInstalledListGroup(rootEl: HTMLElement): HTMLElement | null {
@@ -167,6 +184,9 @@ export class PluginListEnhancer {
 			rowEl.hasAttribute(ENHANCED_ATTR) &&
 			this.isRowEnhancementComplete(rowEl, meta.group)
 		) {
+			// 基础增强（徽标 / 备注 / 分组按钮）已就位：只同步译名小字，
+			// 避免整行重建把用户正在编辑的备注输入框打断
+			this.syncNameTranslation(rowEl, infoEl, id, this.plainText(nameEl));
 			return;
 		}
 
@@ -176,6 +196,96 @@ export class PluginListEnhancer {
 		this.addGroupBadge(nameEl, meta.group);
 		this.addRemarkEditor(infoEl, id, meta.remark);
 		this.addGroupButton(controlEl, rowEl, id, meta.group);
+		this.syncNameTranslation(rowEl, infoEl, id, this.plainText(nameEl));
+	}
+
+	/**
+	 * 译名并列显示（nameDisplay=both）：原名留在名称行原位，译名以浅灰小字附在
+	 * 版本 / 作者之后（同属 `.setting-item-name`），简介行不动。
+	 *
+	 * 注意两个易踩点：
+	 * 1. Obsidian 1.16 的已安装列表把「名称 + 版本 + 作者」都放在 `.setting-item-name` 内，
+	 *    `.setting-item-description` 才是插件简介——译名必须落在名称行，否则污染简介。
+	 * 2. 开启「设置页翻译」时，组件通道会先把名称改写成中文（原名就此消失）。
+	 *    这里以 manifest 里的英文原名作为权威值：显示名与原名不一致就还原成原名，
+	 *    再把译文塞进译名小字，这样无论其它通道怎么改，最终都是「原名 + 译名并列」。
+	 */
+	private syncNameTranslation(
+		rowEl: HTMLElement,
+		infoEl: HTMLElement,
+		id: string,
+		name: string
+	): void {
+		void infoEl; // 保留签名以便后续扩展（原实现曾把译名插到简介行，已修正）
+		const nameEl = rowEl.querySelector<HTMLElement>(".setting-item-name");
+		const existing = rowEl.querySelector<HTMLElement>(
+			`.cpm-name-zh[${OWNED_ATTR}="${ROW_OWNER}"]`
+		);
+		const original = this.store.originalName(id);
+		const displayed = nameEl ? this.displayedName(nameEl) : name;
+		const both = this.store.nameDisplay === "both";
+
+		if (!both) {
+			existing?.remove();
+			// 退出并列模式：把之前还原成原名的名称写回译文（若有），保持与原行为一致
+			if (nameEl && rowEl.getAttribute(RESTORED_ATTR) === "1") {
+				const back = this.store.cachedTranslatedName(id);
+				if (back) this.replaceDisplayedName(nameEl, back);
+				rowEl.removeAttribute(RESTORED_ATTR);
+			}
+			return;
+		}
+		if (!nameEl) {
+			existing?.remove();
+			return;
+		}
+
+		// 并列模式第一步：原名不动——被设置页翻译改成中文的，按 manifest 原名还原
+		if (original && displayed !== original) {
+			this.replaceDisplayedName(nameEl, original);
+			rowEl.setAttribute(RESTORED_ATTR, "1");
+		}
+
+		// 原名本就是中文（中文插件）→ 无需再并列一份译名
+		const base = original ?? displayed;
+		if (/[\u3400-\u9fff\uf900-\ufaff]/.test(base)) {
+			existing?.remove();
+			return;
+		}
+
+		const zh = this.store.cachedTranslatedName(id);
+		if (!zh) {
+			existing?.remove();
+			this.store.requestTranslatedName(id, base);
+			return;
+		}
+		if (existing) {
+			if (existing.textContent !== zh) existing.textContent = zh;
+			// 兼容旧版把标签插到简介行的现场：位置不对就搬回名称行
+			if (existing.parentElement !== nameEl) this.insertNameZh(nameEl, existing);
+			return;
+		}
+		const label = createSpan({ cls: "cpm-name-zh", text: zh });
+		label.setAttribute(OWNED_ATTR, ROW_OWNER);
+		this.insertNameZh(nameEl, label);
+	}
+
+	/** 改写名称行里的「显示名」文本节点（版本 / 作者等 span 保持不动） */
+	private replaceDisplayedName(nameEl: HTMLElement, text: string): void {
+		for (const node of Array.from(nameEl.childNodes)) {
+			if (node.nodeType === Node.TEXT_NODE) {
+				node.nodeValue = `${text} `;
+				return;
+			}
+		}
+		nameEl.insertBefore(document.createTextNode(`${text} `), nameEl.firstChild);
+	}
+
+	/** 把译名小字放到名称行末尾；行内有分组徽标时排到徽标之前（徽标仍是最后一个元素） */
+	private insertNameZh(nameEl: HTMLElement, label: HTMLElement): void {
+		const badge = nameEl.querySelector(`.cpm-group-badge[${OWNED_ATTR}]`);
+		if (badge) nameEl.insertBefore(label, badge);
+		else nameEl.appendChild(label);
 	}
 
 	private addGroupBadge(nameEl: HTMLElement, groupKey: string): void {
@@ -256,6 +366,9 @@ export class PluginListEnhancer {
 
 	// ── 筛选 ──
 
+	/** 上次落盘的筛选状态签名：状态没变就不再写盘（打开设置页曾因此每次写 1.9MB） */
+	private lastFilterSig = "";
+
 	private applyFilters(rows?: HTMLElement[]): void {
 		if (!this.listGroupEl || !this.filterBar) return;
 
@@ -283,13 +396,29 @@ export class PluginListEnhancer {
 		this.persistFilter(state);
 	}
 
-	/** 筛选状态变化即落盘（flushSaveSettings 内部防抖，不阻塞输入） */
+	/** 筛选状态变化才落盘（签名去重，避免每次 reconcile 都写整份设置文件） */
 	private persistFilter(state: ManageFilterState): void {
-		this.store.saveFilterState({
+		const next = {
 			keyword: state.keyword,
 			group: state.group,
 			status: state.status,
-		});
+		};
+		const sig = this.filterSig(next);
+		if (sig === this.lastFilterSig) return;
+		// 首次进入：与已落盘的筛选态一致时只记签名，不必为了「同步」再写一遍盘
+		if (!this.lastFilterSig) {
+			const stored = this.store.settings.filterState;
+			if (stored && this.filterSig(stored) === sig) {
+				this.lastFilterSig = sig;
+				return;
+			}
+		}
+		this.lastFilterSig = sig;
+		this.store.saveFilterState(next);
+	}
+
+	private filterSig(state: { keyword?: string; group?: string; status?: string }): string {
+		return `${state.keyword ?? ""}\u0000${state.group ?? ""}\u0000${state.status ?? ""}`;
 	}
 
 	/** 从行 DOM 抽取可计算的数据（剔除本插件注入元素，避免徽标污染名称） */
@@ -309,10 +438,39 @@ export class PluginListEnhancer {
 	}
 
 	private plainText(el: HTMLElement | null): string {
+		return this.elementText(el, false);
+	}
+
+	/**
+	 * 名称行里「插件显示名」部分：剔除版本 / 作者（Obsidian 用 .u-muted 标注）与本插件注入物。
+	 * 用于判断显示名是否已是中文，以及作为补翻请求的输入。
+	 */
+	private displayedName(nameEl: HTMLElement): string {
+		return this.elementText(nameEl, true);
+	}
+
+	/**
+	 * 提取元素的可见文本（跳过本插件注入物；skipMuted 时再跳过 Obsidian 的 .u-muted 修饰）。
+	 * 直接遍历子节点而不 cloneNode —— 每次 reconcile 会对每行调用两次，克隆整棵子树是纯浪费。
+	 */
+	private elementText(el: HTMLElement | null, skipMuted: boolean): string {
 		if (!el) return "";
-		const clone = el.cloneNode(true) as HTMLElement;
-		clone.querySelectorAll(`[${OWNED_ATTR}]`).forEach((node) => node.remove());
-		return (clone.textContent ?? "").trim();
+		const collect = (parent: Node): string => {
+			let out = "";
+			for (const node of Array.from(parent.childNodes)) {
+				if (node.nodeType === Node.TEXT_NODE) {
+					out += node.nodeValue ?? "";
+					continue;
+				}
+				if (node.nodeType !== Node.ELEMENT_NODE) continue;
+				const child = node as HTMLElement;
+				if (child.hasAttribute(OWNED_ATTR)) continue;
+				if (skipMuted && child.classList.contains("u-muted")) continue;
+				out += collect(child);
+			}
+			return out;
+		};
+		return collect(el).trim();
 	}
 
 	// ── 分组菜单 ──

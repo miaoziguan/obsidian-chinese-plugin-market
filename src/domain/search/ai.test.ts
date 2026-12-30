@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { setHttpClient, resetHttpClient } from "@data/net/http-port";
-import { AISearcher, buildBm25Index, bm25RecallScores } from "@domain/search/ai";
+import { AISearcher, buildBm25Index, buildBm25IndexAsync, bm25RecallScores } from "@domain/search/ai";
 import { embeddingIndexKey } from "@semantic/embedding";
 import { computeIndexFingerprints } from "@shared/fingerprint";
 import { bm25Score, tokenizeForBM25, BM25_K1, BM25_B, BM25_TOKENIZER_VERSION, bm25Idf, bm25LenNorm, bm25TermWeight } from "@domain/search/bm25";
@@ -648,6 +648,114 @@ describe("BM25 倒排索引（与单条打分等价性）", () => {
 		expect(searcher.getBm25Index(CORPUS, sig)).toBe(a);
 		// 与不传预计算指纹时的结果一致（签名语义相同）
 		expect(searcher.getBm25Index(CORPUS)).toBe(a);
+	});
+});
+
+describe("BM25 异步分片构建（启动期不再整块阻塞主线程）", () => {
+	const CORPUS = Array.from({ length: 10 }, (_, i) => ({
+		id: `p${i}`,
+		name: i % 2 === 0 ? "Dataview" : "Calendar",
+		description: i === 9 ? "" : "笔记 数据库 日历 视图",
+	}));
+
+	it("分片版本与同步版本结果等价，且在片间让出主线程", async () => {
+		const sig = computeIndexFingerprints(CORPUS).bm25;
+		const sync = buildBm25Index(CORPUS, sig);
+		let yields = 0;
+		const asyncIdx = await buildBm25IndexAsync(CORPUS, sig, {
+			chunkSize: 2,
+			yieldFn: async () => { yields++; },
+		});
+		expect(asyncIdx).not.toBeNull();
+		expect(asyncIdx!.ids).toEqual(sync.ids);
+		expect(asyncIdx!.docLen).toEqual(sync.docLen);
+		expect(asyncIdx!.docLenNorm).toEqual(sync.docLenNorm);
+		expect(asyncIdx!.N).toBe(sync.N);
+		expect(asyncIdx!.avgdl).toBe(sync.avgdl);
+		expect(asyncIdx!.df.size).toBe(sync.df.size);
+		// 10 条 / 每片 2 条 → 5 片，片间让出 4 次
+		expect(yields).toBe(4);
+		// 召回结果与同步版一致
+		expect(bm25RecallScores("笔记", asyncIdx!)).toEqual(bm25RecallScores("笔记", sync));
+	});
+
+	it("取消钩子触发时中止并返回 null", async () => {
+		const sig = computeIndexFingerprints(CORPUS).bm25;
+		let yields = 0;
+		const res = await buildBm25IndexAsync(CORPUS, sig, {
+			chunkSize: 2,
+			yieldFn: async () => { yields++; },
+			isCancelled: () => yields >= 1,
+		});
+		expect(res).toBeNull();
+	});
+
+	it("warmBm25Index 完成后与首次 getBm25Index 共享同一索引", async () => {
+		const { searcher } = makeSearcher();
+		const warmed = await searcher.warmBm25Index(CORPUS);
+		expect(warmed).not.toBeNull();
+		expect(searcher.getBm25Index(CORPUS)).toBe(warmed);
+	});
+
+	it("warmBm25Index 命中缓存时直接复用（同签名不重建）", async () => {
+		const { searcher } = makeSearcher();
+		const first = searcher.getBm25Index(CORPUS);
+		expect(await searcher.warmBm25Index(CORPUS)).toBe(first);
+	});
+
+	it("warmBm25Index 并发调用共享同一次构建", async () => {
+		const { searcher } = makeSearcher();
+		const [a, b] = await Promise.all([
+			searcher.warmBm25Index(CORPUS),
+			searcher.warmBm25Index(CORPUS),
+		]);
+		expect(a).toBe(b);
+		expect(a).not.toBeNull();
+	});
+
+	it("默认参数走真实 setTimeout 让出，空语料安全返回空索引", async () => {
+		const emptySig = computeIndexFingerprints([]).bm25;
+		const empty = await buildBm25IndexAsync([], emptySig);
+		expect(empty).not.toBeNull();
+		expect(empty!.ids).toEqual([]);
+		expect(empty!.N).toBe(0);
+		const sig = computeIndexFingerprints(CORPUS).bm25;
+		const idx = await buildBm25IndexAsync(CORPUS, sig);
+		expect(idx!.ids).toEqual(CORPUS.map((p) => p.id));
+	});
+
+	it("chunkSize 非法值夹到 1，逐条让出结果仍等价", async () => {
+		const sig = computeIndexFingerprints(CORPUS).bm25;
+		let yields = 0;
+		const idx = await buildBm25IndexAsync(CORPUS, sig, {
+			chunkSize: 0,
+			yieldFn: async () => { yields++; },
+		});
+		expect(idx!.ids).toEqual(CORPUS.map((p) => p.id));
+		expect(yields).toBe(CORPUS.length - 1);
+	});
+
+	it("warmBm25Index 支持预计算签名；预热期间同步缓存已填好则中止不覆盖", async () => {
+		const { searcher } = makeSearcher();
+		const sig = computeIndexFingerprints(CORPUS).bm25;
+		const sync = searcher.getBm25Index(CORPUS, sig);
+		expect(await searcher.warmBm25Index(CORPUS, sig)).toBe(sync);
+		// 401 条 > 默认片大小 400，预热会在片间 setTimeout(0) 让出；
+		// 此时同步路径抢先填好缓存，预热应自行中止、不覆盖已有结果
+		const big = Array.from({ length: 401 }, (_, i) => ({
+			id: `big${i}`, name: `Plugin ${i}`, description: "笔记 数据库",
+		}));
+		(searcher as unknown as { bm25Cache: unknown }).bm25Cache = null;
+		vi.useFakeTimers();
+		try {
+			const p = searcher.warmBm25Index(big);
+			const raced = searcher.getBm25Index(big);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(await p).toBe(raced);
+			expect(searcher.getBm25Index(big)).toBe(raced);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

@@ -155,20 +155,84 @@ export function buildBm25Index(
 	allPlugins: { id: string; name: string; description: string; nameZh?: string; descZh?: string }[],
 	sig: string
 ): Bm25Index {
-	const ids: string[] = [];
-	const docLen: number[] = [];
-	const postings = new Map<string, { idx: number[]; tf: number[] }>();
-	const df = new Map<string, number>();
-	let totalLen = 0;
+	const state = createBm25BuildState();
+	feedBm25Range(state, allPlugins, 0, allPlugins.length);
+	return finalizeBm25Index(state, allPlugins.length, sig);
+}
 
-	for (let di = 0; di < allPlugins.length; di++) {
+/** 异步分片构建的默认片大小：实测约 0.08ms/条，400 条约 30ms，不会卡住一帧 */
+const BM25_BUILD_CHUNK_SIZE = 400;
+
+/** 让出主线程一个宏任务（无 rAF 的测试环境也适用） */
+function yieldToMain(): Promise<void> {
+	return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+/** 等待/取消可注入，便于单测与在不同宿主环境替换调度方式 */
+export interface Bm25AsyncBuildOptions {
+	chunkSize?: number;
+	yieldFn?: () => Promise<void>;
+	/** 返回 true 表示外部已不需要本次结果（如缓存已被同步构建填好），立即中止 */
+	isCancelled?: () => boolean;
+}
+
+/**
+ * 异步分片构建 BM25 索引：每处理 chunkSize 条就让出主线程。
+ *
+ * 为什么需要：全量 1.2 万插件的分词 + 倒排构建是纯 CPU 同步活（实测约 1 秒）。
+ * 启动期一次性跑会被主线程视作一个 1 秒长任务——此时用户恰好点开设置/切换面板，
+ * 界面就整体僵住（设置窗口与主窗口共享同一渲染进程）。
+ * 分片后单次同步工作压到 ~30ms，用户输入与渲染不再被长任务顶住。
+ *
+ * @returns 构建完成返回索引；被取消返回 null（调用方不应覆盖更权威的缓存）
+ */
+export async function buildBm25IndexAsync(
+	allPlugins: { id: string; name: string; description: string; nameZh?: string; descZh?: string }[],
+	sig: string,
+	options: Bm25AsyncBuildOptions = {}
+): Promise<Bm25Index | null> {
+	const chunkSize = Math.max(1, options.chunkSize ?? BM25_BUILD_CHUNK_SIZE);
+	const yieldFn = options.yieldFn ?? yieldToMain;
+	const total = allPlugins.length;
+	const state = createBm25BuildState();
+	for (let from = 0; from < total; from += chunkSize) {
+		if (options.isCancelled?.()) return null;
+		feedBm25Range(state, allPlugins, from, Math.min(total, from + chunkSize));
+		// 最后一片处理完无需再让出（少一次调度延迟）
+		if (from + chunkSize < total) await yieldFn();
+	}
+	if (options.isCancelled?.()) return null;
+	return finalizeBm25Index(state, total, sig);
+}
+
+interface Bm25BuildState {
+	ids: string[];
+	docLen: number[];
+	postings: Map<string, { idx: number[]; tf: number[] }>;
+	df: Map<string, number>;
+	totalLen: number;
+}
+
+function createBm25BuildState(): Bm25BuildState {
+	return { ids: [], docLen: [], postings: new Map(), df: new Map(), totalLen: 0 };
+}
+
+/** 把 [from, to) 区间的文档累加进构建状态（同步版与分片版共用） */
+function feedBm25Range(
+	state: Bm25BuildState,
+	allPlugins: { id: string; name: string; description: string; nameZh?: string; descZh?: string }[],
+	from: number,
+	to: number
+): void {
+	const { ids, docLen, postings, df } = state;
+	for (let di = from; di < to; di++) {
 		const p = allPlugins[di];
 		ids.push(p.id);
 		const tokens = tokenizeForBM25(
 			t2sForEmbed(`${p.name} ${p.nameZh ?? ""} ${p.description} ${p.descZh ?? ""}`)
 		);
 		docLen.push(tokens.length);
-		totalLen += tokens.length;
+		state.totalLen += tokens.length;
 
 		// 单文档词频只在建索引时算一次（替代旧实现「每次查询 × 每条文档」重建 Map）
 		const localTf = new Map<string, number>();
@@ -184,11 +248,21 @@ export function buildBm25Index(
 			df.set(term, (df.get(term) ?? 0) + 1);
 		}
 	}
+}
 
-	const N = allPlugins.length;
-	const avgdl = N > 0 ? totalLen / N : 0;
-	const docLenNorm = docLen.map((len) => bm25LenNorm(len, avgdl));
-	return { ids, docLen, docLenNorm, postings, df, N, avgdl, sig };
+function finalizeBm25Index(state: Bm25BuildState, total: number, sig: string): Bm25Index {
+	const avgdl = total > 0 ? state.totalLen / total : 0;
+	const docLenNorm = state.docLen.map((len) => bm25LenNorm(len, avgdl));
+	return {
+		ids: state.ids,
+		docLen: state.docLen,
+		docLenNorm,
+		postings: state.postings,
+		df: state.df,
+		N: total,
+		avgdl,
+		sig,
+	};
 }
 
 /**
@@ -300,6 +374,8 @@ export class AISearcher {
 
 	/** BM25 索引缓存（跨多次搜索复用，列表不变则零重建，省去全量分词） */
 	private bm25Cache: Bm25Index | null = null;
+	/** 进行中的分片预热（并发调用复用同一次，避免重复构建） */
+	private bm25WarmPromise: Promise<Bm25Index | null> | null = null;
 
 	/**
 	 * 最近一次搜索的分段计时快照（诊断用）。
@@ -476,6 +552,35 @@ export class AISearcher {
 		return this.bm25Cache;
 	}
 
+	/**
+	 * 异步分片预热 BM25 索引（启动期空闲预热用）。
+	 *
+	 * 与 getBm25Index 共享同一缓存与失效签名：缓存已命中直接复用；构建期间每片让出主线程。
+	 * 若构建器进行中同步路径（用户搜索）已把缓存填好，本次预热会自行中止、不覆盖结果。
+	 */
+	warmBm25Index(
+		allPlugins: { id: string; name: string; description: string; nameZh?: string; descZh?: string }[],
+		precomputedSig?: string
+	): Promise<Bm25Index | null> {
+		const sig = precomputedSig ?? computeIndexFingerprints(allPlugins).bm25;
+		if (this.bm25Cache && this.bm25Cache.sig === sig) return Promise.resolve(this.bm25Cache);
+		if (this.bm25WarmPromise) return this.bm25WarmPromise;
+		let run: Promise<Bm25Index | null>;
+		run = buildBm25IndexAsync(allPlugins, sig, {
+			// 缓存已被同步构建填上 → 本次预热没有意义，中止避免白算
+			isCancelled: () => this.bm25Cache?.sig === sig,
+		})
+			.then((idx) => {
+				if (idx) this.bm25Cache = idx;
+				return this.bm25Cache;
+			})
+			.finally(() => {
+				if (this.bm25WarmPromise === run) this.bm25WarmPromise = null;
+			});
+		this.bm25WarmPromise = run;
+		return run;
+	}
+
 	/** 分类只收窄候选，BM25/向量索引的身份仍是全库，切分类不触发重建。 */
 	private categoryScope(allPlugins: SearchPlugin[], filterCategories?: string[]) {
 		if (!filterCategories?.length) return { recallPlugins: allPlugins, allowedIds: undefined };
@@ -549,11 +654,14 @@ export class AISearcher {
 
 			// 关键词召回（CJK 三元组 BM25 + 同义词 + t2s，对齐本地语义模式）
 			onPhase?.("本地召回", "正在本地粗筛候选…");
-			const localScores = await timing.measure(PHASE.keyword, () =>
-				recallQuery
-					? bm25RecallScores(recallQuery, this.getBm25Index(allPlugins, fingerprints.bm25), RECALL_PATH_CAP, allowedIds)
-					: new Map<string, number>()
-			);
+			// 走分片预热而非同步 getBm25Index：缓存命中零开销，未预热时按片让出主线程，
+			// 避免首次搜索对 1.2 万插件整块分词造成 1 秒级长任务（与启动期卡顿同源）。
+			const localScores = await timing.measure(PHASE.keyword, async () => {
+				if (!recallQuery) return new Map<string, number>();
+				const idx = (await this.warmBm25Index(allPlugins, fingerprints.bm25))
+					?? this.getBm25Index(allPlugins, fingerprints.bm25);
+				return bm25RecallScores(recallQuery, idx, RECALL_PATH_CAP, allowedIds);
+			});
 
 			// 标题模糊匹配（第三路）：兜住「用户只记得名字大概」的场景
 			// 用 t2sForEmbed(query) 与召回路同 token 空间（繁体 query 也能命中简体标题）
@@ -706,11 +814,14 @@ export class AISearcher {
 			}
 
 			// 关键词召回（CJK 三元组 BM25，替代简单重叠）+ 标题模糊
-			const localScores = await timing.measure(PHASE.keyword, () =>
-				recallQuery
-					? bm25RecallScores(recallQuery, this.getBm25Index(allPlugins, fingerprints.bm25), RECALL_PATH_CAP, allowedIds)
-					: new Map<string, number>()
-			);
+			// 走分片预热而非同步 getBm25Index：缓存命中零开销，未预热时按片让出主线程，
+			// 避免首次搜索对 1.2 万插件整块分词造成 1 秒级长任务（与启动期卡顿同源）。
+			const localScores = await timing.measure(PHASE.keyword, async () => {
+				if (!recallQuery) return new Map<string, number>();
+				const idx = (await this.warmBm25Index(allPlugins, fingerprints.bm25))
+					?? this.getBm25Index(allPlugins, fingerprints.bm25);
+				return bm25RecallScores(recallQuery, idx, RECALL_PATH_CAP, allowedIds);
+			});
 			const fuzzyScores = await timing.measure(PHASE.fuzzy, () =>
 				recallQuery ? fuzzyTitleScores(t2sForEmbed(recallQuery), recallPlugins) : new Map<string, number>()
 			);

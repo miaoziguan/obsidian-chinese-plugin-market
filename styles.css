@@ -2330,6 +2330,25 @@ button.pt-card-install-btn--installed {
 	overflow-wrap: anywhere;
 }
 
+/* 标题显示模式「原名 + 译名并列」（nameDisplay=both）：
+   原名保持主标题位，译名以浅灰小字同行附在其后，不再替换原名。
+   · 用 ::before 画分隔点，避免往标题里塞字符影响搜索高亮与复制。 */
+.pt-card-name-block--both {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 0;
+}
+.pt-card-name-block--both .pt-card-original-name {
+	font-style: normal;
+	color: var(--pt-text-faint);
+}
+.pt-card-name-block--both .pt-card-original-name::before {
+	content: "·";
+	margin: 0 6px;
+	opacity: 0.6;
+}
+
 /* 官方推荐：卡片顶部独立标签行 + 推荐态描边（角标改为普通流，避免遮挡名称） */
 .pt-card.is-recommended {
 	border-color: color-mix(in srgb, var(--pt-gold) 45%, var(--pt-border));
@@ -6825,6 +6844,19 @@ button.pt-card-install-btn--installed {
 	vertical-align: middle;
 	color: var(--text-on-accent, #fff);
 	background: var(--cpm-group-color, var(--interactive-accent));
+}
+
+/* 已安装插件列表的译名小字（nameDisplay=both）：跟在作者/版本之后，不抢原名视觉 */
+.cpm-name-zh {
+	margin-left: 8px;
+	font-size: var(--font-ui-smaller, 11px);
+	color: var(--text-faint);
+	white-space: nowrap;
+}
+.cpm-name-zh::before {
+	content: "·";
+	margin-right: 6px;
+	opacity: 0.6;
 }
 
 /* 备注：空态弱化提示可点击 */

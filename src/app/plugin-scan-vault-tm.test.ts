@@ -55,6 +55,23 @@ describe("scanVaultTM：TM 记忆库双向回灌（2506-2577）", () => {
 		expect((plugin as AnyPlugin).tmProgress).toEqual({ phase: "done", current: 1, total: 1 });
 	});
 
+	it("海量 TM 文件逐批让出主线程（每 200 个 setTimeout(0)，不产生 1.8s 微任务洪流）", async () => {
+		const mtimes: Record<string, number> = {};
+		for (let i = 0; i < 401; i++) mtimes[`p${i}.md`] = 111;
+		const snap = { entries: {}, idsByPath: {}, mtimes };
+		const plugin = makePlugin(mtimes, { loadTMApprovedSnapshot: vi.fn(async () => snap) });
+		const spy = vi.spyOn(globalThis, "setTimeout");
+		try {
+			await (plugin as AnyPlugin).scanVaultTM();
+			const yields = spy.mock.calls.filter((c) => c[1] === 0).length;
+			expect(yields).toBe(2); // i=200, i=400
+			expect((plugin as AnyPlugin).noteStorage.statMtime).toHaveBeenCalledTimes(401);
+			expect((plugin as AnyPlugin).runIncrementalRescan).not.toHaveBeenCalled();
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	it("快照里记录过、但当前文件已不存在 → 从 tmApproved 删除", async () => {
 		const snap = {
 			entries: { a: {}, b: {} },

@@ -46,7 +46,12 @@ function makePlugin(extra: Record<string, any> = {}) {
 	Object.assign(plugin, {
 		manifest: { id: "chinese-plugin-market", version: "1.0.0" },
 		app: { openWithDefaultApp: vi.fn() },
-		storage: { getPluginData: vi.fn(async () => ({})), savePluginData: vi.fn(async () => {}) },
+		storage: {
+			getPluginData: vi.fn(async () => ({})),
+			savePluginData: vi.fn(async () => {}),
+			loadSettingsTranslateCache: vi.fn(async () => null),
+			saveSettingsTranslateCache: vi.fn(async () => {}),
+		},
 		translator,
 		noteStorage: { exists: vi.fn(async () => false), readNote: vi.fn(async () => "") },
 		journalFolder: vi.fn(() => "Journal"),
@@ -67,6 +72,12 @@ function makePlugin(extra: Record<string, any> = {}) {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	(SettingsTranslator as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+		enable: vi.fn(),
+		disable: vi.fn(),
+		loadCache: vi.fn(),
+		exportCache: vi.fn(() => ({})),
+	});
 });
 
 describe("loadJournalEntry：读取评测笔记（253-262）", () => {
@@ -116,7 +127,43 @@ describe("ensureSettingsTranslator：懒创建设置页翻译器（1053-1063）"
 			enabled: true,
 			provider: "youdao",
 			blacklist: ["foo", "bar"],
+			nameDisplay: undefined,
 		});
+	});
+
+	it("懒创建即载入已落盘缓存；新增译文经 onCacheChange 防抖回写并落盘", () => {
+		vi.useFakeTimers();
+		try {
+			const fakeTranslator = {
+				enable: vi.fn(),
+				disable: vi.fn(),
+				loadCache: vi.fn(),
+				exportCache: vi.fn(() => ({ Enable: "启用" })),
+			};
+			(SettingsTranslator as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fakeTranslator);
+			const plugin = makePlugin({ flushSaveSettings: vi.fn().mockResolvedValue(undefined) });
+			(plugin as AnyPlugin).settings.settingsTranslateCache = { Old: "旧" };
+
+			(plugin as AnyPlugin).ensureSettingsTranslator();
+			expect(fakeTranslator.loadCache).toHaveBeenCalledWith({ Old: "旧" });
+
+			const call = (SettingsTranslator as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
+			const onCacheChange = call[3] as (() => void) | undefined;
+			expect(typeof onCacheChange).toBe("function");
+			onCacheChange!();
+			// 防抖未到期：暂不写盘
+			expect(fakeTranslator.exportCache).not.toHaveBeenCalled();
+			expect((plugin as AnyPlugin).flushSaveSettings).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(1600);
+			expect(fakeTranslator.exportCache).toHaveBeenCalledTimes(1);
+			expect((plugin as AnyPlugin).settings.settingsTranslateCache).toEqual({ Enable: "启用" });
+			// 写独立文件，不重写 1.8MB 的 data.json
+			expect((plugin as AnyPlugin).storage.saveSettingsTranslateCache).toHaveBeenCalledWith({ Enable: "启用" });
+			expect((plugin as AnyPlugin).flushSaveSettings).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

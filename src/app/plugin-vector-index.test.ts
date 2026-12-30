@@ -68,6 +68,58 @@ describe("loadVectorIndex 尾部兜底 / 旧版迁移（3327-3345）", () => {
 		expect((plugin as AnyPlugin).translator.setVectorIndex).toHaveBeenCalledWith(legacy);
 	});
 
+	it("存在 getAllVecsChunked 时优先分片读取（不调用同步 getAllVecs）", async () => {
+		const getAllVecs = vi.fn(() => { throw new Error("同步版不应被调用"); });
+		const getAllVecsChunked = vi.fn(async (_size?: number, onChunk?: (chunk: Map<string, Float32Array>) => void | Promise<void>) => {
+			const chunk = new Map([["a", new Float32Array([3, 4])]]);
+			await onChunk?.(chunk);
+			return chunk;
+		});
+		const plugin = makePlugin({
+			ensureVectorStore: vi.fn(async () => ({ getAllVecs, getAllVecsChunked, getMeta: () => "" })),
+		});
+		await (plugin as AnyPlugin).loadVectorIndex();
+		expect(getAllVecsChunked).toHaveBeenCalled();
+		expect(getAllVecs).not.toHaveBeenCalled();
+		const idx = (plugin as AnyPlugin).translator.setVectorIndex.mock.calls[0][0];
+		expect(idx.ids).toEqual(["a"]);
+		// 归一化仍生效（模长从 5 归一为 1）
+		const v = idx.vectors[0] as Float32Array;
+		expect(Math.hypot(v[0], v[1])).toBeCloseTo(1, 5);
+	});
+
+	it("分片路径归一化覆盖零向量/单位向量/非单位向量三种情况", async () => {
+		const chunk = new Map<string, Float32Array>([
+			["zero", new Float32Array([0, 0])],
+			["unit", new Float32Array([1, 0])],
+			["raw", new Float32Array([3, 4])],
+		]);
+		const getAllVecsChunked = vi.fn(async (_size?: number, onChunk?: (c: Map<string, Float32Array>) => void | Promise<void>) => {
+			await onChunk?.(chunk);
+			return chunk;
+		});
+		const plugin = makePlugin({
+			ensureVectorStore: vi.fn(async () => ({ getAllVecsChunked, getMeta: () => "" })),
+		});
+		await (plugin as AnyPlugin).loadVectorIndex();
+		const idx = (plugin as AnyPlugin).translator.setVectorIndex.mock.calls[0][0];
+		expect(idx.ids).toEqual(["zero", "unit", "raw"]);
+		expect(Array.from(idx.vectors[0])).toEqual([0, 0]);
+		expect(Array.from(idx.vectors[1])).toEqual([1, 0]);
+		expect(Math.hypot(idx.vectors[2][0], idx.vectors[2][1])).toBeCloseTo(1, 5);
+	});
+
+	it("分片路径读空库 → 走旧版迁移兜底", async () => {
+		const getAllVecsChunked = vi.fn(async () => new Map());
+		const plugin = makePlugin({
+			ensureVectorStore: vi.fn(async () => ({ getAllVecsChunked, getMeta: () => "" })),
+			loadLegacyVectorIndex: vi.fn(async () => null),
+		});
+		await (plugin as AnyPlugin).loadVectorIndex();
+		expect(getAllVecsChunked).toHaveBeenCalled();
+		expect((plugin as AnyPlugin).translator.setVectorIndex).toHaveBeenCalledWith(null);
+	});
+
 	it("getAllVecs 抛错 → catch 兜底置 null", async () => {
 		const plugin = makePlugin({
 			ensureVectorStore: vi.fn(async () => ({ getAllVecs: vi.fn(() => { throw new Error("boom"); }) })),

@@ -60,6 +60,49 @@ describe("SqliteVectorStore", () => {
 		await store.dispose();
 	});
 
+	it("getAllVecsChunked 与 getAllVecs 结果一致（分页读取 + 让出主线程）", async () => {
+		const { adapter } = mkAdapter();
+		const store = await SqliteVectorStore.open(adapter, file, SQL as any);
+		store.replaceAll([
+			{ id: "a", vec: [1, 0, 0] },
+			{ id: "b", vec: [0, 1, 0] },
+			{ id: "c", vec: [0, 0, 1] },
+		]);
+		const chunked = await store.getAllVecsChunked(2);
+		const syncMap = store.getAllVecs();
+		expect(Array.from(chunked.keys()).sort()).toEqual(Array.from(syncMap.keys()).sort());
+		for (const [k, v] of syncMap) {
+			expect(Array.from(chunked.get(k)!)).toEqual(Array.from(v));
+		}
+		await store.dispose();
+	});
+
+	it("getAllVecsChunked 默认参数在空库上安全返回空 Map", async () => {
+		const { adapter } = mkAdapter();
+		const store = await SqliteVectorStore.open(adapter, file, SQL as any);
+		const out = await store.getAllVecsChunked();
+		expect(out.size).toBe(0);
+		await store.dispose();
+	});
+
+	it("getAllVecsChunked 逐片回调 onChunk 且支持非法片大小夹到 1", async () => {
+		const { adapter } = mkAdapter();
+		const store = await SqliteVectorStore.open(adapter, file, SQL as any);
+		store.replaceAll([
+			{ id: "a", vec: [1, 0, 0] },
+			{ id: "b", vec: [0, 1, 0] },
+			{ id: "c", vec: [0, 0, 1] },
+		]);
+		const sizes: number[] = [];
+		const out = await store.getAllVecsChunked(2, (chunk) => { sizes.push(chunk.size); });
+		expect(out.size).toBe(3);
+		expect(sizes).toEqual([2, 1]);
+		const clamped = await store.getAllVecsChunked(0, (chunk) => { sizes.push(chunk.size); });
+		expect(clamped.size).toBe(3);
+		expect(sizes.slice(2)).toEqual([1, 1, 1]);
+		await store.dispose();
+	});
+
 	it("持久化：flush 后可从 bytes 重新打开", async () => {
 		const { adapter } = mkAdapter();
 		let s = await SqliteVectorStore.open(adapter, file, SQL as any);

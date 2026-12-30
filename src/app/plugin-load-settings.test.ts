@@ -25,6 +25,8 @@ function makePlugin(extra: Record<string, any> = {}) {
 		storage: {
 			loadCredentials: vi.fn(async () => null),
 			loadFavorites: vi.fn(async () => null),
+			loadSettingsTranslateCache: vi.fn(async () => null),
+			saveSettingsTranslateCache: vi.fn(async () => {}),
 		},
 		ensureSettingsTranslator: vi.fn(function (this: AnyPlugin) {
 			this.settingsTranslator = { loadCache: vi.fn(), enable: vi.fn() };
@@ -73,11 +75,45 @@ describe("loadSettings：旧版数据迁移大方法（1356-1470）", () => {
 		expect((plugin as AnyPlugin).settingsTranslator.enable).toHaveBeenCalled();
 	});
 
+	it("独立缓存文件优先于 data.json 旧缓存，且在启用翻译钩子前载入", async () => {
+		const plugin = makePlugin({
+			storage: {
+				loadCredentials: vi.fn(async () => null),
+				loadFavorites: vi.fn(async () => null),
+				loadSettingsTranslateCache: vi.fn(async () => ({ Enable: "启用（独立文件）" })),
+			},
+		});
+		await (plugin as AnyPlugin).loadSettings({
+			translateSettingsEnabled: true,
+			settingsTranslateCache: { Enable: "旧" },
+		});
+		expect((plugin as AnyPlugin).storage.loadSettingsTranslateCache).toHaveBeenCalled();
+		expect((plugin as AnyPlugin).settingsTranslator.loadCache).toHaveBeenCalledWith({
+			Enable: "启用（独立文件）",
+		});
+	});
+
+	it("名称显示模式：旧默认 translated 一次性迁移到 both，之后用户改回不被覆盖", async () => {
+		const plugin = makePlugin();
+		await (plugin as AnyPlugin).loadSettings({ nameDisplay: "translated" });
+		expect((plugin as AnyPlugin).settings.nameDisplay).toBe("both");
+		expect((plugin as AnyPlugin).settings.nameDisplayBothDefaultApplied).toBe(true);
+
+		// 已迁移过：用户手动选回「中文译名优先」后不再被强行改回
+		const plugin2 = makePlugin();
+		await (plugin2 as AnyPlugin).loadSettings({
+			nameDisplay: "translated",
+			nameDisplayBothDefaultApplied: true,
+		});
+		expect((plugin2 as AnyPlugin).settings.nameDisplay).toBe("translated");
+	});
+
 	it("credentials 合并到 settings（1396-1399）", async () => {
 		const plugin = makePlugin({
 			storage: {
 				loadCredentials: vi.fn(async () => ({ aiSearchApiKey: "sk-xyz" })),
 				loadFavorites: vi.fn(async () => null),
+				loadSettingsTranslateCache: vi.fn(async () => null),
 			},
 		});
 		await (plugin as AnyPlugin).loadSettings({});
@@ -89,6 +125,7 @@ describe("loadSettings：旧版数据迁移大方法（1356-1470）", () => {
 			storage: {
 				loadCredentials: vi.fn(async () => null),
 				loadFavorites: vi.fn(async () => ["a", "b"]),
+				loadSettingsTranslateCache: vi.fn(async () => null),
 			},
 		});
 		await (plugin as AnyPlugin).loadSettings({});
@@ -100,6 +137,23 @@ describe("loadSettings：旧版数据迁移大方法（1356-1470）", () => {
 		await (plugin as AnyPlugin).loadSettings({ _translatorCache: {} });
 		expect((plugin as AnyPlugin).migrateTranslatorCacheFromData).toHaveBeenCalled();
 		expect((plugin as AnyPlugin)._saveSettingsImmediate).toHaveBeenCalled();
+	});
+
+	it("内联译名残留：data 与 settings 两侧同时剥离，避免下次保存被写回 data.json", async () => {
+		const plugin = makePlugin();
+		const data: Record<string, unknown> = {
+			_translatorCache: { a: { translatedName: "甲", translatedDesc: "d", source: "bulk" } },
+			_seenPluginIds: ["a"],
+			_translatorUserDict: {},
+			_translatorFeedback: {},
+		};
+		await (plugin as AnyPlugin).loadSettings(data);
+		expect(data._translatorCache).toBeUndefined();
+		expect(data._seenPluginIds).toBeUndefined();
+		expect((plugin as AnyPlugin).settings._translatorCache).toBeUndefined();
+		expect((plugin as AnyPlugin).settings._seenPluginIds).toBeUndefined();
+		expect((plugin as AnyPlugin).settings._translatorUserDict).toBeUndefined();
+		expect((plugin as AnyPlugin).settings._translatorFeedback).toBeUndefined();
 	});
 
 	it("本地模型名旧默认 → 迁移到当前默认（1445-1449）", async () => {

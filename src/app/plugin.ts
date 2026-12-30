@@ -15,6 +15,20 @@ interface AppWithDefaultApp extends App {
 
 /** 模块级 i18n 帮助函数（各方法内也可局部 const t = makeT()） */
 const t = makeT();
+/** 设置页翻译新增译文后回写独立缓存文件的防抖间隔（合并一波批量翻译为一次落盘） */
+const SETTINGS_TRANSLATE_CACHE_PERSIST_MS = 1500;
+/**
+ * 旧版内联在 data.json 的译名/缓存字段（早已迁到独立文件 translator-cache.json）。
+ * 必须从 data 与 settings 两侧都剔除、并在每次写盘时兜底删除：
+ * 否则 settings 里的副本会被 Object.assign 写回 data.json，让 1.4MB 死数据反复落盘。
+ */
+const LEGACY_INLINE_DATA_KEYS = [
+	"_translatorCache", "_translatorAiDict", "_translatorTMQueue",
+	"_translatorTMApproved", "_translatorPluginInsights", "_translatorCompareInsights",
+	"_translatorCoverageSnapshots", "_myMemoryBlockedDate", "_seenPluginIds",
+	"_lastListFetchAt", "_pluginListCache",
+	"_translatorUserDict", "_translatorFeedback",
+] as const;
 import { DirectInstallModal, type BetaKind, type BetaPluginEntry, type InstalledInfo } from "@app/direct-install";
 import { updateAllBetaPlugins, updateBetaEntry } from "@app/beta-updater";
 import { logger } from "@shared/logger";
@@ -110,6 +124,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	journalVerdictIds: Map<string, Set<string>> = new Map();
 	/** 设置页增强控制器（增强原生「设置 → 社区插件」页）；未启用或不支持时为 null */
 	settingsIntegration: SettingsIntegrationController | null = null;
+	/** 启动时 app.setting 尚未创建的重试定时器（设置面板首次打开后才有） */
+	private _settingsIntegrationRetryTimer: number | null = null;
+	private _settingsIntegrationRetryTicks = 0;
 	/** 插件依赖数据集（plugin-deps.json）；未加载 / 加载失败为 null，依赖相关 UI 整体不渲染 */
 	pluginDeps: DepGraph | null = null;
 	/** 已注册的「切换插件」命令 id（插件增删后整体刷新） */
@@ -985,6 +1002,8 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	private _saveSettingsDebounce = debounce(() => {
 		void this._saveSettingsImmediate();
 	}, 300);
+	// 防抖：设置页翻译每新增一条就回写会频繁写独立缓存文件（含备份），合并为一次
+	private _settingsTranslateCacheTimer: number | null = null;
 
 	/**
 	 * 延迟初始化：从 onload 剥离的重 IO 工作，整体在 workspace.onLayoutReady 后异步执行。
@@ -1090,18 +1109,49 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	/** 懒创建设置页翻译器（仅创建实例，不立即挂载全局原型补丁） */
 	ensureSettingsTranslator(): void {
 		if (this.settingsTranslator) return;
-		this.settingsTranslator = new SettingsTranslator(this.app, this.translator, () => ({
-			enabled: this.settings.translateSettingsEnabled,
-			provider: this.settings.translateSettingsProvider,
-			blacklist: this.settings.translateSettingsBlacklist
-				.split(/[,\s]+/)
-				.map((s) => s.trim())
-				.filter(Boolean),
-		}));
+		this.settingsTranslator = new SettingsTranslator(
+			this.app,
+			this.translator,
+			() => ({
+				enabled: this.settings.translateSettingsEnabled,
+				provider: this.settings.translateSettingsProvider,
+				blacklist: this.settings.translateSettingsBlacklist
+					.split(/[,\s]+/)
+					.map((s) => s.trim())
+					.filter(Boolean),
+				nameDisplay: this.settings.nameDisplay,
+			}),
+			() => this.scheduleSettingsTranslateCachePersist(),
+		);
+		// 统一在创建入口载入已落盘缓存：启动、设置页把开关从「关」拨到「开」
+		// 都经此路径，避免手动开启时丢掉历史译文并被后续 exportCache 覆盖。
+		this.settingsTranslator.loadCache(this.settings.settingsTranslateCache);
+	}
+
+	/** 新增译文防抖回写：避免逐条写整份 data.json，同时不必等插件卸载才落盘 */
+	private scheduleSettingsTranslateCachePersist(): void {
+		if (this._settingsTranslateCacheTimer !== null) return;
+		this._settingsTranslateCacheTimer = window.setTimeout(() => {
+			this._settingsTranslateCacheTimer = null;
+			this.flushSettingsTranslateCache();
+		}, SETTINGS_TRANSLATE_CACHE_PERSIST_MS);
+	}
+
+	/** 立即把内存翻译缓存回写到独立文件（防抖到期 / 关闭开关 / 清空 / 卸载用） */
+	flushSettingsTranslateCache(): void {
+		if (this._settingsTranslateCacheTimer !== null) {
+			window.clearTimeout(this._settingsTranslateCacheTimer);
+			this._settingsTranslateCacheTimer = null;
+		}
+		if (!this.settingsTranslator || !this.settings) return;
+		const cache = this.settingsTranslator.exportCache();
+		this.settings.settingsTranslateCache = cache; // 保持内存权威对象一致，落盘走独立文件
+		void this.storage.saveSettingsTranslateCache(cache);
 	}
 
 	onunload() {
 		this.localIndexUnloadRequested = true;
+		this.stopSettingsIntegrationRetry();
 		if (this.indexRefreshTimer !== null) {
 			window.clearTimeout(this.indexRefreshTimer);
 			this.indexRefreshTimer = null;
@@ -1121,16 +1171,24 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 			);
 			await this.vectorStore?.dispose();
 		})();
-		// 卸载设置页翻译钩子并回写缓存（优先于落盘逻辑，确保缓存进入 data.json）
+		// 取消尚未到期的翻译缓存回写定时器：下面的 exportCache 会同步导出并落盘
+		if (this._settingsTranslateCacheTimer !== null) {
+			window.clearTimeout(this._settingsTranslateCacheTimer);
+			this._settingsTranslateCacheTimer = null;
+		}
+		// 卸载设置页翻译钩子并回写独立缓存文件（不再塞进 data.json）
 		if (this.settingsTranslator) {
 			this.settingsTranslator.disable();
-			if (this.settings) this.settings.settingsTranslateCache = this.settingsTranslator.exportCache();
+			if (this.settings) {
+				const cache = this.settingsTranslator.exportCache();
+				this.settings.settingsTranslateCache = cache;
+				void this.storage.saveSettingsTranslateCache(cache);
+			}
 		}
 		// 防抖窗口内的未落盘变更不能直接丢弃（曾只 clearTimeout，导致刚编辑的
 		// 词典 / TM 脏条目 / 埋点在禁用或更新插件时静默丢失）：
 		// 取消定时器后立即启动一次落盘（onunload 不能 await，fire-and-forget）。
-		const persistCache = this.settingsTranslator != null;
-		const pendingSettings = this._saveSettingsDebounce.pending() || persistCache;
+		const pendingSettings = this._saveSettingsDebounce.pending();
 		const pendingTranslator = this._saveTranslatorDataTimer != null;
 		if (this._saveTranslatorDataTimer) {
 			window.clearTimeout(this._saveTranslatorDataTimer);
@@ -1411,9 +1469,21 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		if (typeof data.useBilibili !== "boolean") data.useBilibili = data.useTransmart !== false;
 		delete data.useTransmart;
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+		// 设置页翻译缓存：独立文件优先，缺失时迁移旧版 data.json 内嵌键。
+		// 必须在启用翻译钩子之前载入，确保打开设置页时缓存命中、零翻译请求。
+		const loadedSettingsTranslateCache = await this.storage.loadSettingsTranslateCache(data);
+		if (loadedSettingsTranslateCache) {
+			this.settings.settingsTranslateCache = loadedSettingsTranslateCache;
+		}
 		// 自适应数据源：旧版 mirrorSource（github/jsdelivr/ghproxy）统一迁移到 auto，
 		// 并装配客户端：默认直连，仅网络受限时按能力降级并记忆可用通道。
 		this.settings.mirrorSource = migrateMirrorSource(this.settings.mirrorSource);
+		// 新增「原名 + 译名并列」显示模式并设为新默认：老用户沿用旧默认「中文译名优先」的，
+		// 升级后一次性切到新默认；此后用户手动改回即保留，不再迁移（靠标记位识别）。
+		if (!this.settings.nameDisplayBothDefaultApplied) {
+			if (this.settings.nameDisplay === "translated") this.settings.nameDisplay = "both";
+			this.settings.nameDisplayBothDefaultApplied = true;
+		}
 		this.dataSourceClient = createDataSourceClient({
 			initialState: {
 				mode: this.settings.mirrorSource,
@@ -1486,18 +1556,25 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		if (dataHadTranslatorFields) {
 			await this.migrateTranslatorCacheFromData(data);
 		}
-		// 其余纯元数据字段（理论上已随上方迁移一并清除，这里兜底再删一次，防历史残留）
-		for (const k of [
-			"_translatorCache", "_translatorAiDict", "_translatorTMQueue",
-			"_translatorTMApproved", "_translatorPluginInsights", "_translatorCompareInsights",
-			"_translatorCoverageSnapshots", "_myMemoryBlockedDate", "_seenPluginIds",
-			"_lastListFetchAt", "_pluginListCache",
-		]) {
-			if (k in data) delete data[k];
+		// 其余纯元数据字段（理论上已随上方迁移一并清除，这里兜底再删一次，防历史残留）。
+		// 关键：this.settings 是上方 Object.assign({}, DEFAULT_SETTINGS, data) 的副本，
+		// 里面同样带着这些内联字段；只删 data 不删 settings 的话，下次保存时
+		// Object.assign(allData, this.settings) 又会把它们写回 data.json（曾致 1.4MB 死数据常驻）。
+		let strippedLegacyInline = false;
+		for (const k of LEGACY_INLINE_DATA_KEYS) {
+			if (k in data) {
+				delete data[k];
+				strippedLegacyInline = true;
+			}
+			const settingsRecord = this.settings as unknown as Record<string, unknown>;
+			if (k in settingsRecord) {
+				delete settingsRecord[k];
+				strippedLegacyInline = true;
+			}
 		}
-		// 若本次发生了译名迁移（data.json 曾含内联译名），立即落盘瘦身版 data.json，
+		// 若本次发生了译名迁移或清理过内联残留，立即落盘瘦身版 data.json，
 		// 避免依赖后续交互才触发保存——否则重载后 data.json 仍残留 1.9MB 译名直至下次改动。
-		if (dataHadTranslatorFields) {
+		if (dataHadTranslatorFields || strippedLegacyInline) {
 			await this._saveSettingsImmediate();
 		}
 		// 本地模型名迁移：历史默认值（all-MiniLM-L6-v2 → bge-small-zh-v1.5 →
@@ -1560,6 +1637,12 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 			await this.storage.saveFavorites(favorites as string[]);
 			delete allData["favorites"];
 		}
+		// 设置页翻译缓存已独立成 settings-translate-cache.json，迁移后不再随 data.json 重写
+		delete allData["settingsTranslateCache"];
+		// 兜底：旧版内联译名字段永不回写 data.json（每份 1.4MB，会把设置保存拖慢上百毫秒）
+		for (const k of LEGACY_INLINE_DATA_KEYS) {
+			if (k in allData) delete allData[k];
+		}
 		await this.saveData(allData);
 	}
 
@@ -1581,7 +1664,13 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		try {
 			if (this.settingsIntegration) return;
 			if (!this.settings.manage.enabled) return;
-			if (!asAppInternals(this.app).setting) return;
+			if (!asAppInternals(this.app).setting) {
+				// 设置面板对象可能要等用户首次打开设置才创建（1.16 起设置是独立窗口）：
+				// 早期直接 return 会让本次会话的增强（分组 / 备注 / 译名）永久失效，改为有限重试
+				this.scheduleSettingsIntegrationRetry();
+				return;
+			}
+			this.stopSettingsIntegrationRetry();
 			this.settingsIntegration = new SettingsIntegrationController(
 				this.app,
 				this.createManageStore(),
@@ -1603,6 +1692,29 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		this.settingsIntegration?.stop();
 		this.settingsIntegration = null;
 		this.startSettingsIntegration();
+	}
+
+	/** app.setting 尚未创建时的有限重试（设置面板打开后创建）；0.5s × 120 ≈ 1 分钟 */
+	private scheduleSettingsIntegrationRetry(): void {
+		if (this._settingsIntegrationRetryTimer !== null) return;
+		this._settingsIntegrationRetryTicks = 0;
+		this._settingsIntegrationRetryTimer = window.setInterval(() => {
+			this._settingsIntegrationRetryTicks++;
+			if (asAppInternals(this.app).setting) {
+				this.stopSettingsIntegrationRetry();
+				this.startSettingsIntegration();
+				return;
+			}
+			if (this._settingsIntegrationRetryTicks >= 120) this.stopSettingsIntegrationRetry();
+		}, 500);
+	}
+
+	private stopSettingsIntegrationRetry(): void {
+		if (this._settingsIntegrationRetryTimer !== null) {
+			window.clearInterval(this._settingsIntegrationRetryTimer);
+			this._settingsIntegrationRetryTimer = null;
+		}
+		this._settingsIntegrationRetryTicks = 0;
 	}
 
 	/** 打开本插件设置页（增强栏「管理分组」的落点） */
@@ -1788,13 +1900,88 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	 * 落盘统一走 flushSaveSettings（防抖取消 + 立即写），与全局设置保存口径一致。
 	 */
 	private createManageStore(): ManageStorePort {
-		const settings = this.settings.manage;
+		const pluginSettings = this.settings;
+		const settings = pluginSettings.manage;
 		const flushSave = () => { void this.flushSaveSettings(); };
+		/** 高频路径（筛选态）用的防抖保存：合并连续变更，避免反复重写 data.json */
+		const debouncedSave = () => this.saveSettings();
 		const requestRefresh = () => this.settingsIntegration?.requestRefresh();
 		const manifests = asAppInternals(this.app).plugins?.manifests ?? {};
+		// ── 原生「已安装插件」列表的译名补翻（nameDisplay=both 时启用）──
+		// 同一插件只翻一次：在途去重 + 失败记忆；并发上限 2 避免一次打开设置页打爆免费通道；
+		// 译文到达后合并为一次列表刷新（60ms 防抖）。
+		const translator = this.translator;
+		const translatePending: string[] = [];
+		const translateInFlight = new Set<string>();
+		const translateFailed = new Set<string>();
+		let translateActive = 0;
+		let translateRefreshTimer: number | null = null;
+		const scheduleListRefresh = () => {
+			if (translateRefreshTimer !== null) return;
+			translateRefreshTimer = window.setTimeout(() => {
+				translateRefreshTimer = null;
+				// 只回填译名小字：不整行重建，避免打断正在编辑的备注输入框
+				this.settingsIntegration?.requestNameTranslationRefresh();
+			}, 60);
+		};
+		const pumpNameTranslations = () => {
+			while (translateActive < 2 && translatePending.length > 0) {
+				const id = translatePending.shift();
+				if (id === undefined) break;
+				const manifest = manifests[id];
+				translateActive++;
+				void translator
+					.translatePlugin({
+						id,
+						name: typeof manifest?.name === "string" && manifest.name ? manifest.name : id,
+						description: typeof manifest?.description === "string" ? manifest.description : "",
+						author: typeof manifest?.author === "string" ? manifest.author : "",
+					})
+					.then((result) => {
+						// original 兜底 = 没译出来，本会话不再反复请求
+						if (!result || result.source === "original" || !result.translatedName) {
+							translateFailed.add(id);
+						}
+					})
+					.catch((e: unknown) => {
+						translateFailed.add(id);
+						logger.warn("[Chinese Plugin Market] 已安装插件译名补翻失败：", e);
+					})
+					.finally(() => {
+						translateActive--;
+						translateInFlight.delete(id);
+						scheduleListRefresh();
+						pumpNameTranslations();
+					});
+			}
+		};
 		return {
 			get settings() {
 				return settings;
+			},
+			get nameDisplay() {
+				return pluginSettings.nameDisplay;
+			},
+			cachedTranslatedName(id: string): string | undefined {
+				const r = translator.cache[id];
+				if (!r || r.source === "original") return undefined;
+				const name = (r.translatedName ?? "").trim();
+				if (!name) return undefined;
+				// 译名与原名相同（常见于已有中文名的插件被机翻回原样）→ 视为无译名，
+				// 否则并列模式会把同一个名字显示两遍
+				const orig = typeof manifests[id]?.name === "string" ? manifests[id].name.trim() : "";
+				return orig && orig === name ? undefined : name;
+			},
+			originalName(id: string): string | undefined {
+				const n = manifests[id]?.name;
+				return typeof n === "string" && n.trim() ? n.trim() : undefined;
+			},
+			requestTranslatedName(id: string): void {
+				if (translateInFlight.has(id) || translateFailed.has(id)) return;
+				if (translator.cache[id]?.translatedName?.trim()) return;
+				translateInFlight.add(id);
+				translatePending.push(id);
+				pumpNameTranslations();
 			},
 			saveGroups(groups, colors) {
 				settings.pluginGroups = groups;
@@ -1812,7 +1999,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 			},
 			saveFilterState(state) {
 				settings.filterState = state;
-				flushSave();
+				// 筛选态由搜索输入 / 重绘高频触发，走 300ms 防抖保存而非立即落盘：
+				// 立即写会每次重写整份 data.json（实测 1.9MB），输入时明显卡顿。
+				debouncedSave();
 			},
 			installedIds() {
 				return Object.keys(manifests);
@@ -2596,7 +2785,11 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		const snapMtimes = snapshot?.mtimes ?? {};
 		const pending: string[] = [];
 		let unchangedCount = 0;
-		for (const p of files) {
+		// 6129 个 TM 笔记的 statMtime 若逐个 await 却不让出宏任务，Vite/Electron 下
+		// 会形成 1.8 秒的连续微任务洪流（界面无法响应输入）。每 200 个让出一次主线程。
+		const TM_SCAN_YIELD_EVERY = 200;
+		for (let i = 0; i < files.length; i++) {
+			const p = files[i];
 			const prev = snapMtimes[p];
 			const mtime = await this.noteStorage.statMtime(p);
 			if (prev !== undefined && prev === mtime) {
@@ -2604,6 +2797,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 				unchangedCount++;
 			} else {
 				pending.push(p); // 新增 / 修改 → 需重扫
+			}
+			if (i > 0 && i % TM_SCAN_YIELD_EVERY === 0) {
+				await new Promise<void>((resolve) => setTimeout(resolve, 0));
 			}
 		}
 		// 删除检测：快照里记录过、但当前文件列表已不存在的笔记 → 从 tmApproved 移除
@@ -3343,25 +3539,30 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		try {
 			const store = await this.ensureVectorStore();
 			if (store) {
-				const vecs = store.getAllVecs();
+				// 直接复用 Float32Array，不再 Array.from 转 number[]（消除二次转换，节省 6000×512 次分配）
+				// 量化仿射映射非保范：反量化后模长偏离 1，召回侧 topKBySimilarity 假定
+				// norm=1 做纯点积（余弦≈dot）。此处加载时归一化一次，保证召回打分正确（#28）
+				// 原地归一化：每次反量化都返回全新的 Float32Array（store 内部只存量化的 bytes），
+				// 就地改写无副作用；相比新建临时数组省掉 6000×512 次分配。
+				const normalizeInPlace = (v: Float32Array): Float32Array => {
+					const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
+					if (n === 0 || n === 1) return v; // 零向量原样返回；已是单位向量免拷贝
+					const inv = 1 / n;
+					for (let i = 0; i < v.length; i++) v[i] *= inv;
+					return v;
+				};
+				const chunked = typeof store.getAllVecsChunked === "function";
+				const vecs = chunked
+					// 分页反量化 + 逐片归一化 + 片间让出主线程：
+					// 6000×512 向量一次性加载实测 2.4s 长任务，分片后每片 ~30ms。
+					? await store.getAllVecsChunked(500, (chunk) => {
+						for (const v of chunk.values()) normalizeInPlace(v);
+					})
+					: store.getAllVecs();
 				logger.debug(`[Chinese Plugin Market] loadVectorIndex 反量化 ${vecs.size} 条向量`);
 				if (vecs.size > 0) {
 					const ids = Array.from(vecs.keys());
-					// 直接复用 Float32Array，不再 Array.from 转 number[]（消除二次转换，节省 6000×512 次分配）
-					// 量化仿射映射非保范：反量化后模长偏离 1，召回侧 topKBySimilarity 假定
-					// norm=1 做纯点积（余弦≈dot）。此处加载时归一化一次，保证召回打分正确（#28）
-					const vectors = ids.map((id) => {
-						const v = vecs.get(id)!;
-						const n = Math.sqrt(v.reduce((s, x) => s + x * x, 0));
-						if (n === 0 || n === 1) return v; // 零向量原样返回；已是单位向量免拷贝
-						const inv = 1 / n;
-						// 原地归一化（方案 3）：getAllVecs 每次反量化都返回全新的 Float32Array
-						// （store 内部只存量化的 bytes），就地改写无副作用；相比
-						// `new Float32Array(len).map(...)` 省掉一次全量临时数组分配
-						// 与逐元素闭包回调（6000×512 规模下可观）。
-						for (let i = 0; i < v.length; i++) v[i] *= inv;
-						return v;
-					});
+					const vectors = chunked ? ids.map((id) => vecs.get(id)!) : ids.map((id) => normalizeInPlace(vecs.get(id)!));
 					const model = store.getMeta("model") || "";
 					const hash = store.getMeta("hash") || "";
 					const fieldsHash = store.getMeta("fieldsHash") || undefined;

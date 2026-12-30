@@ -82,11 +82,17 @@ export class ManageFilterBar {
 		};
 	}
 
+	/** 上次渲染的分组选项签名：未变化时跳过重建（避免每次 reconcile 都清空重建下拉） */
+	private lastGroupsSig = "";
+
 	/** 刷新分组下拉（含各分组命中数），尽量保留当前选择 */
 	updateGroups(
 		groups: Array<{ key: string; name: string }>,
 		counts: Record<string, number>,
 	): void {
+		const sig = groups.map((g) => `${g.key}\u0000${g.name}\u0000${counts[g.key] ?? 0}`).join("\u0001");
+		if (sig === this.lastGroupsSig) return;
+		this.lastGroupsSig = sig;
 		const previous = this.groupDropdown.getValue();
 		this.groupDropdown.selectEl.textContent = "";
 		for (const { key, name } of groups) {

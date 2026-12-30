@@ -166,10 +166,22 @@ describe("设置页增强生命周期：startSettingsIntegration / refreshSettin
 		expect(plugin.settingsIntegration).toBeNull();
 	});
 
-	it("设置页对象缺失 → 提前返回不抛", () => {
-		const { plugin } = makePlugin({}, { app: {} });
-		expect(() => plugin.startSettingsIntegration()).not.toThrow();
-		expect(sicMock.last).toBeNull();
+	it("设置页对象缺失 → 提前返回不抛，并安排有限重试（设置面板首次打开后补启动）", () => {
+		vi.useFakeTimers();
+		try {
+			const app: Record<string, unknown> = {};
+			const { plugin } = makePlugin({ manage: { enabled: true } }, { app });
+			expect(() => plugin.startSettingsIntegration()).not.toThrow();
+			expect(sicMock.last).toBeNull();
+
+			// 设置面板打开后 app.setting 才出现 → 重试把控制器启动起来
+			app.setting = {};
+			vi.advanceTimersByTime(600);
+			expect(sicMock.last).not.toBeNull();
+			expect(plugin.settingsIntegration).not.toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("启用且设置页存在 → 用真实 app/store/回调构造控制器并 start", () => {

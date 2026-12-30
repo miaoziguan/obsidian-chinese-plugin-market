@@ -77,6 +77,11 @@ export interface SettingsDomTranslatorDeps {
 	 * 这是首屏速度的关键：一块一次请求，而非每条两次往返。
 	 */
 	translateBatch: (texts: string[]) => Promise<Map<string, string>>;
+	/** 同步读已落盘译文（命中则直接回填，零请求零闪烁）；可选以保持调用方兼容 */
+	getCached?: (text: string) => string | undefined;
+	/** 强制重翻单条/整块：绕过缓存直接送引擎，供「按插件重翻」使用 */
+	forceTranslate?: (text: string) => Promise<string | null>;
+	forceTranslateBatch?: (texts: string[]) => Promise<Map<string, string>>;
 	/** 取当前应扫描的根元素（设置页内容容器）；取不到返回 null */
 	getRoot: () => HTMLElement | null;
 }
@@ -152,6 +157,50 @@ export class SettingsDomTranslator {
 	/** 立即扫描一次（启动后同步挂载完成即可调用；测试与显式触发用） */
 	async scanNow(): Promise<void> {
 		await this.runScan();
+	}
+
+	/**
+	 * 强制重翻指定根容器：忽略缓存与已应用记录，按原始英文重新送翻并覆写 DOM。
+	 * 返回实际写入的槽位数；-1 表示缺少强制翻译通道（调用方不可用）。
+	 */
+	async forceScan(root: HTMLElement): Promise<number> {
+		if (!this.deps.forceTranslateBatch || !this.deps.forceTranslate) return -1;
+		const candidates = this.collectForced(root);
+		if (candidates.length === 0) return 0;
+		const groups = new Map<string, Candidate[]>();
+		for (const c of candidates) {
+			const group = groups.get(c.text);
+			if (group) group.push(c);
+			else groups.set(c.text, [c]);
+		}
+		const texts = Array.from(groups.keys());
+		const results = new Map<string, string>();
+		for (const block of this.chunk(texts)) {
+			let blockResult: Map<string, string>;
+			try {
+				blockResult = await this.deps.forceTranslateBatch(block);
+			} catch {
+				blockResult = new Map();
+			}
+			for (const text of block) {
+				const dst = blockResult.get(text);
+				if (dst) results.set(text, dst);
+				else {
+					try {
+						const one = await this.deps.forceTranslate(text);
+						if (one && one !== text) results.set(text, one);
+					} catch { /* 单条失败跳过 */ }
+				}
+			}
+		}
+		let written = 0;
+		for (const c of candidates) {
+			const dst = results.get(c.text);
+			// 兼容组件通道写入的旧译文（其不在 DOM 通道 applied 表里）
+			const oldCached = this.deps.getCached?.(c.text);
+			if (dst && this.forceApply(c, c.text, dst, oldCached)) written++;
+		}
+		return written;
 	}
 
 	// ── 容器挂载 ──
@@ -245,7 +294,14 @@ export class SettingsDomTranslator {
 
 		const groups = new Map<string, Candidate[]>();
 		let remaining = 0;
+		let translated = 0;
 		for (const c of candidates) {
+			// 已翻译过的文案同步回填：零请求、零异步等待、不闪原文
+			const cached = this.deps.getCached?.(c.text);
+			if (cached !== undefined) {
+				if (this.apply(c, c.text, cached)) translated++;
+				continue;
+			}
 			const group = groups.get(c.text);
 			if (group) {
 				group.push(c);
@@ -258,7 +314,9 @@ export class SettingsDomTranslator {
 			groups.set(c.text, [c]);
 		}
 
-		return await this.translateGroups(groups, remaining);
+		if (groups.size === 0) return { remaining, translated };
+		const outcome = await this.translateGroups(groups, remaining);
+		return { remaining: outcome.remaining, translated: translated + outcome.translated };
 	}
 
 	/**
@@ -392,16 +450,56 @@ export class SettingsDomTranslator {
 		return !this.deps.shouldSkip(text);
 	}
 
+	/** 强制重翻专用收集：忽略 applied 记录，用原始英文作为送翻文本 */
+	private collectForced(root: HTMLElement): Candidate[] {
+		const out: Candidate[] = [];
+		const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+		while (out.length < MAX_NODES_PER_SCAN && walker.nextNode()) {
+			const node = walker.currentNode;
+			if (node.nodeType === Node.TEXT_NODE) {
+				const host = node.parentElement;
+				if (!host) continue;
+				const applied = this.applied.get(node)?.get(TEXT_SLOT);
+				const src = applied ? applied.src : (node.nodeValue ?? "").trim();
+				if (this.accept(src, host, TEXT_SLOT)) out.push({ node, slot: TEXT_SLOT, text: src });
+				continue;
+			}
+			const el = node as HTMLElement;
+			for (const attr of TRANSLATABLE_ATTRS) {
+				const applied = this.applied.get(el)?.get(attr);
+				const src = applied ? applied.src : (el.getAttribute(attr) ?? "").trim();
+				if (this.accept(src, el, attr)) out.push({ node: el, slot: attr, text: src });
+			}
+		}
+		return out;
+	}
+
 	/** 写入译文：仅在槽位内容仍是原文时落笔，避免覆盖期间被框架 / 用户改过的值 */
-	private apply(c: Candidate, src: string, dst: string): void {
-		if (this.readSlot(c.node, c.slot) !== src) return;
+	private apply(c: Candidate, src: string, dst: string): boolean {
+		if (this.readSlot(c.node, c.slot) !== src) return false;
 		this.writeSlot(c.node, c.slot, dst);
-		let slots = this.applied.get(c.node);
+		this.recordApplied(c.node, c.slot, src, dst);
+		return true;
+	}
+
+	/** 强制重翻写入：槽位允许是原文、applied 旧译文或缓存旧译文，写后更新 applied 的 dst（防自激） */
+	private forceApply(c: Candidate, src: string, dst: string, oldCached?: string): boolean {
+		const cur = this.readSlot(c.node, c.slot);
+		const oldDst = this.applied.get(c.node)?.get(c.slot)?.dst;
+		if (cur !== src && cur !== oldDst && cur !== oldCached) return false;
+		this.writeSlot(c.node, c.slot, dst);
+		this.recordApplied(c.node, c.slot, src, dst);
+		return true;
+	}
+
+	/** 供组件通道登记写入映射，使「按插件重翻」能从已译 DOM 还原原文 */
+	recordApplied(node: Node, slot: string, src: string, dst: string): void {
+		let slots = this.applied.get(node);
 		if (!slots) {
 			slots = new Map();
-			this.applied.set(c.node, slots);
+			this.applied.set(node, slots);
 		}
-		slots.set(c.slot, { src, dst });
+		slots.set(slot, { src, dst });
 	}
 
 	private readSlot(node: Node, slot: string): string | null {

@@ -407,4 +407,36 @@ describe("refreshCardTranslation：卡片译文就地更新", () => {
 		expect(sub.textContent).toBe("card.original.hint");
 		expect(sub.className).toBe("pt-card-original-name pt-card-untranslated-hint");
 	});
+
+	it("both 模式：原名保持不动，译名写进副标小字位", () => {
+		const layer = document.createElement("div");
+		const card = document.createElement("div");
+		card.className = "pt-card";
+		card.setAttribute("data-plugin-id", "a");
+		const block = document.createElement("div");
+		block.className = "pt-card-name-block";
+		const name = document.createElement("span"); name.className = "pt-card-name pt-card-name--clickable";
+		const sub = document.createElement("span"); sub.className = "pt-card-original-name";
+		const desc = document.createElement("span"); desc.className = "pt-card-desc";
+		block.append(name, sub);
+		card.append(block, desc);
+		layer.appendChild(card);
+		const ctx = makeCtx({
+			scrollCardLayer: layer,
+			plugins: [plugin("a")],
+			settings: { mirrorSource: "auto", mirrorCustomBase: "", nameDisplay: "both" },
+		});
+
+		refreshCardTranslation(ctx, "a", { translatedName: "甲", translatedDesc: "乙", source: "ai" } as never);
+		expect(name.textContent).toBe("插件a"); // 原名不被替换
+		expect(sub.textContent).toBe("甲");
+		expect(sub.style.display).not.toBe("none");
+		expect(block.classList.contains("pt-card-name-block--both")).toBe(true);
+		expect(name.classList.contains("pt-card-name--clickable")).toBe(false);
+
+		// 未译出（original）→ 不显示译名小字
+		refreshCardTranslation(ctx, "a", { translatedName: "插件a", translatedDesc: "乙", source: "original" } as never);
+		expect(sub.style.display).toBe("none");
+		expect(block.classList.contains("pt-card-name-block--both")).toBe(false);
+	});
 });

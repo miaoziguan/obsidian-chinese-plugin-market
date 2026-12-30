@@ -37,6 +37,7 @@ const OWNED_ELEMENT_SELECTOR = "[data-cpm-owned]";
 const FILTERED_OUT_CLASS = "cpm-filtered-out";
 
 const LIFECYCLE_METHODS = [
+	"open",
 	"onOpen",
 	"onClose",
 	"openTab",
@@ -83,6 +84,11 @@ export class SettingsIntegrationController {
 	private readonly cssEnhancer: SnippetListEnhancer;
 	private setting: ReturnType<typeof asAppInternals>["setting"] = undefined;
 	private observer: MutationObserver | null = null;
+	/** 当前 observer 绑定的容器：设置面板/独立窗口重建后容器会换新，需据此重挂 */
+	private observedContainer: HTMLElement | null = null;
+	/** 等待设置容器就绪的轮询（1.16 起设置面板为独立窗口，容器可能晚于插件启动才出现） */
+	private containerTimer: number | null = null;
+	private containerWaitTicks = 0;
 	private frameId: number | null = null;
 	private patchedMethods: PatchedMethod[] = [];
 	private cleanupSignature = "";
@@ -114,17 +120,23 @@ export class SettingsIntegrationController {
 	start(): void {
 		if (this.setting) return;
 		const setting = asAppInternals(this.app).setting;
-		if (!setting?.tabContentContainer) return;
+		if (!setting) return; // 无 setting 对象（设置面板尚未创建）→ 由宿主重试
 
 		this.setting = setting;
 		this.patchLifecycleMethods(setting);
-		this.observe(setting);
+		// Obsidian 1.16 起设置面板开在独立窗口：插件启动时 tabContentContainer 可能还不存在，
+		// 旧实现会在这里直接 return 导致整个增强（分组 / 备注 / 译名）永久失效。
+		// 现在改为先 patch 生命周期，容器出现后由轮询 / reconcile 补挂 observer。
+		this.ensureObserved();
 		this.scheduleReconcile();
+		this.startContainerWatch();
 	}
 
 	stop(): void {
+		this.stopContainerWatch();
 		this.observer?.disconnect();
 		this.observer = null;
+		this.observedContainer = null;
 		this.cancelScheduledReconcile();
 		this.restoreLifecycleMethods();
 		this.enhancer.cleanup();
@@ -136,10 +148,54 @@ export class SettingsIntegrationController {
 		this.setting = undefined;
 	}
 
+	/**
+	 * 确保 observer 绑定到当前真实容器（设置面板 / 独立窗口重建后容器会换新）。
+	 * 容器不可用时不动，等待下次 reconcile / 轮询再试。
+	 */
+	private ensureObserved(): void {
+		const container = this.setting?.tabContentContainer;
+		if (!container || !container.isConnected) return;
+		if (this.observedContainer === container && this.observer) return;
+		this.observer?.disconnect();
+		this.observedContainer = container;
+		this.observe(this.setting as NonNullable<typeof this.setting>);
+	}
+
+	/** 容器迟迟未出现时低频轮询（最多约 1 分钟），拿到容器即停 */
+	private startContainerWatch(): void {
+		if (this.containerTimer !== null) return;
+		if (this.setting?.tabContentContainer?.isConnected) return;
+		this.containerWaitTicks = 0;
+		this.containerTimer = window.setInterval(() => {
+			this.containerWaitTicks++;
+			const container = this.setting?.tabContentContainer;
+			if (container?.isConnected) {
+				this.stopContainerWatch();
+				this.ensureObserved();
+				this.scheduleReconcile();
+				return;
+			}
+			if (this.containerWaitTicks >= 120) this.stopContainerWatch();
+		}, 500);
+	}
+
+	private stopContainerWatch(): void {
+		if (this.containerTimer !== null) {
+			window.clearInterval(this.containerTimer);
+			this.containerTimer = null;
+		}
+		this.containerWaitTicks = 0;
+	}
+
 	/** 分组数据被外部修改后，请求重画（设置面板改分组时用） */
 	requestRefresh(): void {
 		this.enhancer.refreshRows();
 		this.cssEnhancer.refreshRows();
+	}
+
+	/** 译名补翻完成：只回填译名小字，不重建行（不打断用户备注编辑） */
+	requestNameTranslationRefresh(): void {
+		this.enhancer.refreshNameTranslations();
 	}
 
 	// ── 重建 ──
@@ -155,6 +211,8 @@ export class SettingsIntegrationController {
 				this.cssEnhancer.cleanup();
 				return;
 			}
+			// 设置面板 / 独立窗口重建后容器会换新：这里补挂新容器的 observer
+			this.ensureObserved();
 
 			if (!this.store.settings.enabled) {
 				this.enhancer.cleanup();

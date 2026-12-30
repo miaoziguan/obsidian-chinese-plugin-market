@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Setting, ButtonComponent, DropdownComponent, TextComponent } from "obsidian";
-import { SettingsTranslator, isCjkText, type SettingsTranslateConfig } from "./settings-translator";
+import { SettingsTranslator, isCjkText, CACHE_SAFETY_MAX_ENTRIES, type SettingsTranslateConfig } from "./settings-translator";
 import type { Translator } from "@domain/catalog/translator";
 
 // 追加用例所需的替身：DOM 扫描通道 mock 掉（真实 start() 会挂 MutationObserver），
@@ -9,12 +9,13 @@ const domH = vi.hoisted(() => ({
 	start: vi.fn(),
 	stop: vi.fn(),
 	reset: vi.fn(),
+	recordApplied: vi.fn(),
 	instances: [] as Array<{ deps: Record<string, (...a: never[]) => unknown> }>,
 	warn: vi.fn(),
 }));
 vi.mock("./settings-dom-translator", () => ({
 	SettingsDomTranslator: vi.fn().mockImplementation((deps: Record<string, (...a: never[]) => unknown>) => {
-		const inst = { deps, start: domH.start, stop: domH.stop, reset: domH.reset };
+		const inst = { deps, start: domH.start, stop: domH.stop, reset: domH.reset, recordApplied: domH.recordApplied };
 		domH.instances.push(inst);
 		return inst;
 	}),
@@ -177,7 +178,13 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
-function mkCtx(o: { config?: SettingsTranslateConfig; app?: unknown; seg?: SegFn; segs?: SegsFn } = {}) {
+function mkCtx(o: {
+	config?: SettingsTranslateConfig;
+	app?: unknown;
+	seg?: SegFn;
+	segs?: SegsFn;
+	onCacheChange?: () => void;
+} = {}) {
 	const translator = {
 		translateTextSegment: vi.fn((text: string, prov: string) =>
 			Promise.resolve(o.seg ? o.seg(text, prov) : null),
@@ -188,7 +195,12 @@ function mkCtx(o: { config?: SettingsTranslateConfig; app?: unknown; seg?: SegFn
 	};
 	const config = o.config ?? cfg();
 	const app = o.app === undefined ? baseApp() : o.app;
-	const st = new SettingsTranslator(app as never, translator as unknown as Translator, () => config);
+	const st = new SettingsTranslator(
+		app as never,
+		translator as unknown as Translator,
+		() => config,
+		o.onCacheChange,
+	);
 	created.push(st);
 	return { st, translator, config, app };
 }
@@ -212,27 +224,94 @@ describe("缓存管理", () => {
 		expect(domH.reset).toHaveBeenCalled();
 	});
 
-	it("CACHE_CAP=3000：exportCache 按插入顺序淘汰最旧", () => {
+	it("安全阀 CACHE_SAFETY_MAX_ENTRIES：仅在极端超限时按 LRU 淘汰最久未用", () => {
 		const { st } = mkCtx();
 		const many: Record<string, string> = {};
-		for (let i = 0; i < 3001; i++) many[`k${i}`] = "v";
+		for (let i = 0; i < CACHE_SAFETY_MAX_ENTRIES + 1; i++) many[`k${i}`] = "v";
 		st.loadCache(many);
+		// 命中 k0 把它变成「最近使用」，再触发一次淘汰
+		expect(st.getCached("k0")).toBe("v");
+		st.loadCache({ extra: "新" });
 		const out = st.exportCache();
-		expect(Object.keys(out)).toHaveLength(3000);
-		expect(out.k0).toBeUndefined();
-		expect(out.k3000).toBe("v");
+		expect(Object.keys(out)).toHaveLength(CACHE_SAFETY_MAX_ENTRIES);
+		expect(out.k0).toBe("v");
+		expect(out.k1).toBeUndefined(); // 最久未用的被淘汰
+		expect(out.extra).toBe("新");
 	});
 
-	it("translateText 成功后触发 evict，超出上限淘汰最旧", async () => {
-		const { st } = mkCtx({ seg: () => "译文" });
-		const many: Record<string, string> = {};
-		for (let i = 0; i < 3000; i++) many[`k${i}`] = "v";
-		st.loadCache(many);
-		await priv(st, "translateText", "new");
-		const out = st.exportCache();
-		expect(Object.keys(out)).toHaveLength(3000);
-		expect(out.k0).toBeUndefined();
-		expect(out.new).toBe("译文");
+	it("getCached 同步返回已缓存译文（零请求、零异步等待）", async () => {
+		const { st, translator } = mkCtx({ seg: (t) => (t === "Enable" ? "启用" : null) });
+		st.loadCache({ Existing: "已有" });
+		expect(st.getCached("Existing")).toBe("已有");
+		expect(st.getCached("Missing")).toBeUndefined();
+		expect(translator.translateTextSegment).not.toHaveBeenCalled();
+		await priv(st, "translateText", "Enable");
+		expect(st.getCached("Enable")).toBe("启用");
+	});
+
+	it("新增译文触发 onCacheChange 供宿主落盘；命中缓存 / 翻译失败 / loadCache 不触发", async () => {
+		const onCacheChange = vi.fn();
+		const { st } = mkCtx({
+			seg: (t) => (t === "Enable" ? "启用" : null),
+			segs: (texts) => texts.map((t) => (t === "Save" ? "保存" : null)),
+			onCacheChange,
+		});
+		st.loadCache({ Old: "旧" });
+		expect(onCacheChange).not.toHaveBeenCalled();
+
+		await priv(st, "translateText", "Enable");
+		expect(onCacheChange).toHaveBeenCalledTimes(1);
+		await priv(st, "translateText", "Enable"); // 命中缓存
+		await priv(st, "translateText", "Missing"); // 翻译失败
+		expect(onCacheChange).toHaveBeenCalledTimes(1);
+
+		const batch = (await priv(st, "translateBatchTexts", ["Save", "Cancel"])) as Map<string, string>;
+		expect(batch.get("Save")).toBe("保存");
+		expect(onCacheChange).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("nameDisplay=both：已安装插件列表保留原名", () => {
+	it("行内名称不被翻译改写（原名留给并列显示）", async () => {
+		const { st, translator } = mkCtx({ config: { ...cfg(), nameDisplay: "both" } });
+		st.enable();
+		const row = document.createElement("div");
+		row.className = "setting-item";
+		row.dataset.pluginId = "anyblock";
+		const setting = new Setting(row);
+		const nameEl = document.createElement("div");
+		nameEl.className = "setting-item-name";
+		nameEl.textContent = "AnyBlock Min";
+		row.appendChild(nameEl);
+		(row as unknown as { nameEl?: HTMLElement }).nameEl = nameEl;
+		st.loadCache({ "AnyBlock Min": "AnyBlock 精简版" });
+
+		(Setting.prototype as unknown as { setName: (...a: unknown[]) => unknown }).setName.call(
+			{ nameEl },
+			"AnyBlock Min",
+		);
+		await new Promise((r) => window.setTimeout(r, 0));
+		expect(nameEl.textContent).toBe("AnyBlock Min");
+		expect(translator.translateTextSegment).not.toHaveBeenCalled();
+		expect(setting).toBeInstanceOf(Setting);
+	});
+
+	it("非 both 模式仍按原逻辑翻译名称", async () => {
+		const { st } = mkCtx({ config: { ...cfg(), nameDisplay: "translated" }, seg: () => "译名" });
+		st.enable();
+		const row = document.createElement("div");
+		row.className = "setting-item";
+		row.dataset.pluginId = "anyblock";
+		const nameEl = document.createElement("div");
+		nameEl.className = "setting-item-name";
+		nameEl.textContent = "AnyBlock Min";
+
+		(Setting.prototype as unknown as { setName: (...a: unknown[]) => unknown }).setName.call(
+			{ nameEl },
+			"AnyBlock Min",
+		);
+		await new Promise((r) => window.setTimeout(r, 0));
+		expect(nameEl.textContent).toBe("译名");
 	});
 });
 

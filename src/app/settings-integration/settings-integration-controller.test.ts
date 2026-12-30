@@ -172,14 +172,60 @@ describe("start / stop 生命周期", () => {
 		expect(host.requestRenameSnippet).toHaveBeenCalledWith("foo");
 	});
 
-	it("setting 缺失 / 无 tabContentContainer → 静默放弃，不 patch 不观察", () => {
+	it("setting 缺失 → 静默放弃，不 patch 不观察", () => {
 		const a = create({ setting: null });
 		a.c.start();
 		expect(rafSpy).not.toHaveBeenCalled();
 		expect(h.FakeObserver.instances).toHaveLength(0);
-		const b = create({ setting: {} as FakeSetting });
-		b.c.start();
-		expect(rafSpy).not.toHaveBeenCalled();
+	});
+
+	it("setting 存在但容器尚未就绪 → 仍 patch 生命周期，容器出现后自动补挂 observer", () => {
+		vi.useFakeTimers();
+		try {
+			const b = create({ setting: {} as FakeSetting });
+			const onOpenSpy = vi.fn();
+			(b.setting as Record<string, unknown>).onOpen = onOpenSpy;
+			b.c.start();
+			// 生命周期已 patch：设置面板打开时会触发 reconcile
+			expect(b.setting.onOpen).not.toBe(onOpenSpy);
+			expect(h.FakeObserver.instances).toHaveLength(0);
+
+			// 设置面板打开、容器就绪
+			const container = document.createElement("div");
+			document.body.appendChild(container);
+			b.setting.tabContentContainer = container;
+			vi.advanceTimersByTime(600);
+			expect(h.FakeObserver.instances).toHaveLength(1);
+			expect(h.FakeObserver.instances[0].observe).toHaveBeenCalledWith(
+				container,
+				expect.objectContaining({ childList: true, subtree: true }),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("容器换新（设置面板重开 / 独立窗口重建）→ reconcile 重新观察新容器", () => {
+		const { c, setting } = create();
+		c.start();
+		expect(h.FakeObserver.instances).toHaveLength(1);
+		const first = h.FakeObserver.instances[0];
+		const oldContainer = setting.tabContentContainer;
+
+		// 模拟设置面板重建：容器换新
+		const fresh = document.createElement("div");
+		document.body.appendChild(fresh);
+		setting.tabContentContainer = fresh;
+		(setting.activeTab as { containerEl: HTMLElement }).containerEl = fresh;
+		void oldContainer;
+		priv(c, "reconcile");
+
+		expect(first.disconnect).toHaveBeenCalled();
+		expect(h.FakeObserver.instances).toHaveLength(2);
+		expect(h.FakeObserver.instances[1].observe).toHaveBeenCalledWith(
+			fresh,
+			expect.objectContaining({ childList: true, subtree: true }),
+		);
 	});
 
 	it("正常 start → patch 8 个方法 + 建 observer + 排一帧 reconcile", () => {

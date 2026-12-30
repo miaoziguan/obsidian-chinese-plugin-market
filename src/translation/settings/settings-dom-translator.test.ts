@@ -25,7 +25,7 @@ function addText(parent: HTMLElement, tag: string, text: string): HTMLElement {
 function makeT(
 	map: Record<string, string>,
 	root: HTMLElement,
-	options?: { shouldSkip?: (text: string) => boolean },
+	options?: { shouldSkip?: (text: string) => boolean; getCached?: (text: string) => string | undefined },
 ) {
 	const translate = vi.fn(async (text: string) => map[text] ?? null);
 	// 批量通道：模拟「一块一次请求」，只返回有译文的条目
@@ -41,6 +41,7 @@ function makeT(
 		shouldSkip: options?.shouldSkip ?? (() => false),
 		translate,
 		translateBatch,
+		getCached: options?.getCached,
 		getRoot: () => root,
 	});
 	started.push(t);
@@ -58,6 +59,25 @@ function sentTexts(spy: { mock: { calls: unknown[][] } }): string[] {
 }
 
 describe("SettingsDomTranslator 扫描", () => {
+	it("缓存命中的文案同步回填，完全不调用翻译引擎（已翻插件零重翻）", async () => {
+		const root = makeRoot();
+		const cached = addText(root, "div", "Enable Autocomplete");
+		const fresh = addText(root, "p", "Brand new option");
+		const { t, translate, translateBatch } = makeT(
+			{ "Brand new option": "全新选项" },
+			root,
+			{ getCached: (text) => (text === "Enable Autocomplete" ? "启用自动补全" : undefined) },
+		);
+		t.start();
+		await t.scanNow();
+
+		expect(cached.textContent).toBe("启用自动补全");
+		expect(fresh.textContent).toBe("全新选项");
+		expect(translate).not.toHaveBeenCalled();
+		expect(sentTexts(translateBatch)).toEqual(["Brand new option"]);
+		t.stop();
+	});
+
 	it("翻译 React 自绘设置页里的英文文本节点（不走原生 Setting 组件也生效）", async () => {
 		const root = makeRoot();
 		const name = addText(root, "div", "Enable Autocomplete");

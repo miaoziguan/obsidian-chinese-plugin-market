@@ -290,6 +290,34 @@ describe("PluginStorage · 收藏 favorites", () => {
 	});
 });
 
+describe("PluginStorage · 设置页翻译缓存独立文件", () => {
+	it("saveSettingsTranslateCache + loadSettingsTranslateCache 成功往返（含空缓存）", async () => {
+		const { storage } = make();
+		await storage.saveSettingsTranslateCache({ Enable: "启用", Save: "保存" });
+		expect(await storage.loadSettingsTranslateCache()).toEqual({ Enable: "启用", Save: "保存" });
+		await storage.saveSettingsTranslateCache({});
+		expect(await storage.loadSettingsTranslateCache()).toEqual({});
+	});
+
+	it("独立文件缺失 → null（调用方按空缓存处理）", async () => {
+		const { storage } = make();
+		expect(await storage.loadSettingsTranslateCache()).toBeNull();
+	});
+
+	it("独立文件损坏 → 回退读旧版 data.json 的 settingsTranslateCache", async () => {
+		const { port, storage } = make();
+		await port.write(PATH("settings-translate-cache.json"), "{ 坏");
+		expect(await storage.loadSettingsTranslateCache({ settingsTranslateCache: { Old: "旧" } }))
+			.toEqual({ Old: "旧" });
+	});
+
+	it("独立文件缺失但 data.json 有旧缓存 → 迁移回退", async () => {
+		const { storage } = make();
+		expect(await storage.loadSettingsTranslateCache({ settingsTranslateCache: { Legacy: "旧" } }))
+			.toEqual({ Legacy: "旧" });
+	});
+});
+
 describe("PluginStorage · 凭据 credentials", () => {
 	it("saveCredentials + loadCredentials 成功且字段完整", async () => {
 		const { storage } = make();

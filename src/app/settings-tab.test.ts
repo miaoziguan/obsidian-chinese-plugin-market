@@ -158,6 +158,7 @@ function makePlugin(overrides: Record<string, unknown> = {}) {
 		manifest: { id: "chinese-plugin-market" },
 		localIndexState: { status: "idle", loaded: 0, total: 0 },
 		flushSaveSettings: vi.fn().mockResolvedValue(undefined),
+		flushSettingsTranslateCache: vi.fn(),
 		refreshSettingsIntegration: vi.fn(),
 		setRibbonUpdateBadge: vi.fn(),
 		// 必须返回 Promise：renderEmbeddingIndex 里 `.then(...).catch(...)` 消费它
@@ -178,6 +179,7 @@ function makePlugin(overrides: Record<string, unknown> = {}) {
 			disable: vi.fn(),
 			exportCache: vi.fn(() => ({})),
 			clearCache: vi.fn(),
+			forceRetranslateCurrentPage: vi.fn(async () => 0),
 		},
 		// CssSnippetSettingsList 依赖完整的 CssStorePort，构造后立即被 render 消费
 		createCssStore: vi.fn(() => ({
@@ -1212,7 +1214,58 @@ describe("设置页翻译缓存清理", () => {
 
 		expect(plugin.settingsTranslator!.clearCache).toHaveBeenCalled();
 		expect(plugin.settings.settingsTranslateCache).toEqual({});
+		expect(plugin.flushSettingsTranslateCache).toHaveBeenCalled(); // 清空独立缓存文件，重启后不复活
 		expect(notices.messages.length).toBeGreaterThan(0);
+	});
+});
+
+describe("设置页翻译 · 按插件重翻", () => {
+	const invoke = (tab: TranslatorSettingTab, id: string): Promise<void> =>
+		(tab as unknown as { retranslatePluginSettings: (id: string) => Promise<void> })
+			.retranslatePluginSettings(id);
+
+	it("未选择插件 → 提示选择，不打开设置页", async () => {
+		const { tab, plugin } = makeTab({}, { translateSettingsEnabled: true });
+		await invoke(tab, "");
+		expect(notices.messages.some((m) => String(m).includes("请先选择要重翻的插件"))).toBe(true);
+		expect(plugin.settingsTranslator!.forceRetranslateCurrentPage).not.toHaveBeenCalled();
+	});
+
+	it("未启用设置页翻译 → 提示先启用，不打开设置页", async () => {
+		const { tab, plugin } = makeTab({}, { translateSettingsEnabled: false });
+		await invoke(tab, "copilot");
+		expect(notices.messages.some((m) => String(m).includes("请先启用"))).toBe(true);
+		expect(plugin.settingsTranslator!.forceRetranslateCurrentPage).not.toHaveBeenCalled();
+	});
+
+	it("选择插件 → 打开其设置页、强制重翻并立即落盘", async () => {
+		const open = vi.fn();
+		const openTabById = vi.fn();
+		const force = vi.fn(async () => 3);
+		const { tab, plugin } = makeTab(
+			{
+				app: {
+					vault: { configDir: ".obsidian", getResourcePath: () => "" },
+					workspace: { getLeavesOfType: () => [] },
+					plugins: { manifests: { copilot: { id: "copilot", name: "Copilot" } } },
+					setting: { open, openTabById },
+				},
+				settingsTranslator: {
+					enable: vi.fn(),
+					disable: vi.fn(),
+					exportCache: vi.fn(() => ({})),
+					clearCache: vi.fn(),
+					forceRetranslateCurrentPage: force,
+				},
+			},
+			{ translateSettingsEnabled: true },
+		);
+		await invoke(tab, "copilot");
+		expect(open).toHaveBeenCalled();
+		expect(openTabById).toHaveBeenCalledWith("copilot");
+		expect(force).toHaveBeenCalledWith("copilot");
+		expect(plugin.flushSettingsTranslateCache).toHaveBeenCalled();
+		expect(notices.messages.some((m) => String(m).includes("已重翻 Copilot 的设置页（3 条）"))).toBe(true);
 	});
 });
 
@@ -1304,6 +1357,7 @@ describe("设置页翻译开关（实时生效）", () => {
 
 		expect(plugin.settings.translateSettingsEnabled).toBe(false);
 		expect(plugin.settingsTranslator!.disable).toHaveBeenCalled();
+		expect(plugin.flushSettingsTranslateCache).toHaveBeenCalled(); // 关闭前把本轮新译文立刻回写
 		expect(plugin.flushSaveSettings).toHaveBeenCalled();
 	});
 });

@@ -294,6 +294,23 @@ describe("applyCardState：身份与徽标", () => {
 		expect(q(card, ".pt-card-name")!.textContent).toContain("Plugin One");
 	});
 
+	it("标题显示模式：both 模式原名不动，译名并列显示在小字副标位", () => {
+		const { card } = render({ settings: { nameDisplay: "both" } as never }, plugin(), result());
+		expect(q(card, ".pt-card-name")!.textContent).toContain("Plugin One");
+		const zh = q(card, ".pt-card-original-name")!;
+		expect(zh.textContent).toBe("插件一");
+		expect(zh.style.display).not.toBe("none");
+		expect(q(card, ".pt-card-name-block")!.classList.contains("pt-card-name-block--both")).toBe(true);
+		// 两种语言同时展示，标题不再承担点击切换
+		expect(q(card, ".pt-card-name")!.classList.contains("pt-card-name--clickable")).toBe(false);
+	});
+
+	it("标题显示模式：both 模式但无译名时不显示译名小字", () => {
+		const { card } = render({ settings: { nameDisplay: "both" } as never }, plugin(), undefined);
+		expect(q(card, ".pt-card-original-name")!.style.display).toBe("none");
+		expect(q(card, ".pt-card-name-block")!.classList.contains("pt-card-name-block--both")).toBe(false);
+	});
+
 	it("无译名时标题不可点击，并移除无障碍属性", () => {
 		const { card } = render({}, plugin(), undefined);
 		const nameSpan = q(card, ".pt-card-name")!;

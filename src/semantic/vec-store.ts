@@ -228,6 +228,43 @@ export class SqliteVectorStore {
 		return out;
 	}
 
+	/**
+	 * 分页读取并反量化全部向量，片间让出主线程（启动期加载 6000×512 向量时
+	 * 避免单次 2 秒级长任务卡死设置窗口）。
+	 *
+	 * 用 rowid 游标而非 LIMIT/OFFSET，避免深分页时 SQLite 反复跳过前 N 行；
+	 * `onChunk` 允许调用方在每片反量化后立即做归一化等 CPU 工作，同样被分片。
+	 */
+	async getAllVecsChunked(
+		chunkSize = 500,
+		onChunk?: (chunk: Map<string, Float32Array>) => void | Promise<void>,
+	): Promise<Map<string, Float32Array>> {
+		const size = Math.max(1, Math.floor(chunkSize));
+		const out = new Map<string, Float32Array>();
+		let lastRowid = 0;
+		let pending = true;
+		const t0 = Date.now();
+		while (pending) {
+			const sql = "SELECT rowid, id, vec FROM plugins WHERE rowid > ? ORDER BY rowid LIMIT ?";
+			const res = this.db.exec(sql, [lastRowid, size]);
+			const rows = res.length > 0 ? res[0].values : [];
+			pending = rows.length === size;
+			const chunk = new Map<string, Float32Array>();
+			for (const row of rows) {
+				lastRowid = row[0] as number;
+				const id = row[1] as string;
+				const vec = dequantizeVec(row[2] as Uint8Array);
+				out.set(id, vec);
+				chunk.set(id, vec);
+			}
+			if (chunk.size > 0) await onChunk?.(chunk);
+			// 还有下一页时让出主线程一个宏任务，让鼠标/渲染有机会响应
+			if (pending) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+		}
+		logger.debug(`[Chinese Plugin Market] 探针：getAllVecsChunked ${out.size} 条（片大小 ${size}）=${Date.now() - t0}ms`);
+		return out;
+	}
+
 	getAllRows(): { id: string; category: string | null; tags: string[] }[] {
 		const res = this.db.exec("SELECT id, category, tags FROM plugins");
 		if (res.length === 0) return [];

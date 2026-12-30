@@ -7,9 +7,25 @@
 
 import type { ManageFilterPersist, ManageSettings, PluginMetaEntry } from "@domain/manage/types";
 
+/** 插件标题显示模式（与 ChinesePluginMarketSettings.nameDisplay 同值域） */
+export type ManageNameDisplay = "translated" | "original" | "both";
+
 export interface ManageStorePort {
 	/** 当前管理设置快照（只读） */
 	readonly settings: ManageSettings;
+	/**
+	 * 插件标题显示模式：仅「both（原名 + 译名并列）」时原生已安装列表才显示译名。
+	 */
+	readonly nameDisplay: ManageNameDisplay;
+	/** 取已缓存的中文译名（同步）；无译名返回 undefined */
+	cachedTranslatedName(id: string): string | undefined;
+	/**
+	 * 取插件的英文原名（manifest.name）。「原名 + 译名并列」模式用它把被设置页翻译
+	 * 改写过的名称还原成原名，保证原名不动、译名另起小字。
+	 */
+	originalName(id: string): string | undefined;
+	/** 请求自动补翻插件名（异步；完成后宿主触发刷新，列表自然回填） */
+	requestTranslatedName(id: string, name: string): void;
 	/** 保存分组表（名称 + 颜色） */
 	saveGroups(
 		groups: Record<string, string>,

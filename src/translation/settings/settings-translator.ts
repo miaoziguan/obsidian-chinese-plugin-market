@@ -51,6 +51,12 @@ export interface SettingsTranslateConfig {
 	provider: SettingsTranslateProvider;
 	/** 不翻译的插件 ID 列表 */
 	blacklist: string[];
+	/**
+	 * 插件标题显示模式（与主设置同名）。
+	 * 为 "both"（原名 + 译名并列）时，原生「已安装插件」列表的插件名不再被翻译改写：
+	 * 保留英文原名，译名由列表增强器并列显示在原名之后。
+	 */
+	nameDisplay?: "translated" | "original" | "both";
 }
 
 interface PatchOriginals {
@@ -62,8 +68,19 @@ interface PatchOriginals {
 	setPlaceholder: (text: string, ...rest: unknown[]) => unknown;
 }
 
-/** 缓存上限：超出后按插入顺序淘汰最旧，避免无限增长 */
-const CACHE_CAP = 3000;
+/**
+ * 缓存安全阀（仅防极端异常膨胀，不做常规淘汰）：
+ * 用户要求「已翻译过的插件不要反复重翻」，故上限定得足够宽松——5 万条 / 16MB，
+ * 按每插件百条估算可覆盖数百个插件设置页，正常使用不会触发淘汰。
+ * 万一真超限，按 LRU 淘汰最久未用的条目。
+ */
+export const CACHE_SAFETY_MAX_ENTRIES = 50_000;
+export const CACHE_SAFETY_MAX_BYTES = 16 * 1024 * 1024;
+
+function estimateCacheBytes(key: string, value: string): number {
+	// UTF-8 中文按 3 字节/字符估算，加 JSON 键、引号、冒号等结构开销
+	return key.length + value.length * 3 + 40;
+}
 /** 原型原始方法备份（用于卸载时恢复）；仅 install 一次时填充 */
 let originals: PatchOriginals | null = null;
 /** 当前已挂载补丁的实例的卸载钩子；避免跨实例重复打补丁（不持有 this 引用） */
@@ -74,29 +91,50 @@ export class SettingsTranslator {
 	private getConfig: () => SettingsTranslateConfig;
 	private app: App;
 	private cache = new Map<string, string>();
+	private cacheBytes = 0;
 	private pending = new Map<string, Promise<string | null>>();
 	private patched = false;
+	/** 新增译文通知（宿主据此防抖落盘到独立缓存文件，跨会话复用） */
+	private readonly onCacheChange?: () => void;
 	/** DOM 扫描通道（覆盖 React / Vue 自绘设置页） */
 	private readonly dom: SettingsDomTranslator;
 
-	constructor(app: App, translator: Translator, getConfig: () => SettingsTranslateConfig) {
+	constructor(
+		app: App,
+		translator: Translator,
+		getConfig: () => SettingsTranslateConfig,
+		onCacheChange?: () => void
+	) {
 		this.app = app;
 		this.translator = translator;
 		this.getConfig = getConfig;
+		this.onCacheChange = onCacheChange;
 		this.dom = new SettingsDomTranslator({
 			shouldSkip: (text) => !this.domEligible() || this.shouldSkip(text),
 			translate: (text) => this.translateText(text),
 			translateBatch: (texts) => this.translateBatchTexts(texts),
+			getCached: (text) => this.getCached(text),
+			forceTranslate: (text) => this.translateText(text, true),
+			forceTranslateBatch: (texts) => this.translateBatchTexts(texts, true),
 			getRoot: () => this.domRoot(),
 		});
 	}
 
 	loadCache(map: Record<string, string> | undefined): void {
 		if (!map) return;
-		for (const [k, v] of Object.entries(map)) this.cache.set(k, v);
+		for (const [k, v] of Object.entries(map)) this.putCached(k, v);
 	}
 
-	/** 导出缓存（用于跨会话持久化），超额自动淘汰 */
+	/** 同步读缓存并标记为「最近使用」（供两条通道零请求、零闪烁回填） */
+	getCached(text: string): string | undefined {
+		const v = this.cache.get(text);
+		if (v === undefined) return undefined;
+		this.cache.delete(text);
+		this.cache.set(text, v);
+		return v;
+	}
+
+	/** 导出缓存（用于跨会话持久化），仅超安全阀时淘汰 */
 	exportCache(): Record<string, string> {
 		this.evict();
 		return Object.fromEntries(this.cache);
@@ -105,12 +143,27 @@ export class SettingsTranslator {
 	/** 清空内存缓存（设置页「清空翻译缓存」按钮用） */
 	clearCache(): void {
 		this.cache.clear();
+		this.cacheBytes = 0;
 		this.pending.clear();
 		this.dom.reset();
 	}
 
 	isPatched(): boolean {
 		return this.patched;
+	}
+
+	/**
+	 * 强制重翻当前打开的第三方插件设置页（「按插件重翻」）：
+	 * 绕过缓存用英文原文重新送翻并覆写译文/DOM。
+	 * @param expectedPluginId 期望的当前插件 ID；不匹配返回 -1（页面尚未切换完成）
+	 * @returns 实际重翻写入的槽位数；-1 表示目标页未就绪
+	 */
+	async forceRetranslateCurrentPage(expectedPluginId?: string): Promise<number> {
+		if (!this.patched) return -1;
+		if (expectedPluginId && this.currentPluginId() !== expectedPluginId) return -1;
+		const root = this.domRoot();
+		if (!root || !root.isConnected) return -1;
+		return this.dom.forceScan(root);
 	}
 
 	enable(): void {
@@ -132,10 +185,22 @@ export class SettingsTranslator {
 		activeDisable = null;
 	}
 
+	/** 写入一条译文并维护字节计数与 LRU 顺序 */
+	private putCached(key: string, value: string): void {
+		const prev = this.cache.get(key);
+		if (prev !== undefined) this.cacheBytes -= estimateCacheBytes(key, prev);
+		this.cache.delete(key);
+		this.cache.set(key, value);
+		this.cacheBytes += estimateCacheBytes(key, value);
+	}
+
+	/** 仅在极端超限时按 LRU 淘汰最久未用条目 */
 	private evict(): void {
-		while (this.cache.size > CACHE_CAP) {
+		while (this.cache.size > CACHE_SAFETY_MAX_ENTRIES || this.cacheBytes > CACHE_SAFETY_MAX_BYTES) {
 			const k = this.cache.keys().next().value;
 			if (k === undefined) break;
+			const v = this.cache.get(k);
+			if (v !== undefined) this.cacheBytes -= estimateCacheBytes(k, v);
 			this.cache.delete(k);
 		}
 	}
@@ -183,8 +248,8 @@ export class SettingsTranslator {
 		return false;
 	}
 
-	private async translateText(text: string): Promise<string | null> {
-		const cached = this.cache.get(text);
+	private async translateText(text: string, force = false): Promise<string | null> {
+		const cached = force ? undefined : this.getCached(text);
 		if (cached !== undefined) return cached;
 		const inflight = this.pending.get(text);
 		if (inflight) return inflight;
@@ -196,8 +261,9 @@ export class SettingsTranslator {
 				for (const prov of providers) {
 					const r = await this.translator.translateTextSegment(text, prov);
 					if (r && r !== text) {
-						this.cache.set(text, r);
+						this.putCached(text, r);
 						this.evict();
+						this.onCacheChange?.();
 						return r;
 					}
 				}
@@ -214,13 +280,17 @@ export class SettingsTranslator {
 	}
 
 	/** DOM 批量翻译：命中缓存的串不外发。仅把失败的条目交给下一通道。 */
-	private async translateBatchTexts(texts: string[]): Promise<Map<string, string>> {
+	private async translateBatchTexts(texts: string[], force = false): Promise<Map<string, string>> {
 		const out = new Map<string, string>();
-		const miss: string[] = [];
-		for (const t of texts) {
-			const cached = this.cache.get(t);
-			if (cached !== undefined) out.set(t, cached);
-			else miss.push(t);
+		let miss: string[];
+		if (force) miss = texts;
+		else {
+			miss = [];
+			for (const t of texts) {
+				const cached = this.getCached(t);
+				if (cached !== undefined) out.set(t, cached);
+				else miss.push(t);
+			}
 		}
 		if (miss.length === 0) return out;
 
@@ -228,6 +298,7 @@ export class SettingsTranslator {
 		const providers: Array<"free" | "baidu"> =
 			cfg.provider === "baidu" ? ["baidu"] : ["free", "baidu"];
 		let remaining = miss;
+		let changed = false;
 		for (const prov of providers) {
 			if (remaining.length === 0) break;
 			let results: Array<string | null>;
@@ -243,7 +314,8 @@ export class SettingsTranslator {
 				if (src === undefined) return;
 				if (r && r.trim() && r !== src) {
 					out.set(src, r);
-					this.cache.set(src, r);
+					this.putCached(src, r);
+					changed = true;
 				} else {
 					next.push(src);
 				}
@@ -251,6 +323,7 @@ export class SettingsTranslator {
 			remaining = next;
 		}
 		this.evict();
+		if (changed) this.onCacheChange?.();
 		return out;
 	}
 
@@ -276,12 +349,25 @@ export class SettingsTranslator {
 		const candidates = nodes.map((n) => ({ node: n, text: n.nodeValue as string }));
 		const toTranslate = candidates.filter((c) => !this.shouldSkip(c.text));
 		if (toTranslate.length === 0) return;
-		const uniq = Array.from(new Set(toTranslate.map((c) => c.text)));
+		// 命中缓存的文本同步落笔，零请求、零异步等待（已翻译插件打开不闪原文）
+		const miss: typeof toTranslate = [];
+		for (const c of toTranslate) {
+			const cached = this.getCached(c.text);
+			if (cached !== undefined) {
+				c.node.nodeValue = cached;
+				this.dom.recordApplied(c.node, "", c.text, cached);
+			} else miss.push(c);
+		}
+		if (miss.length === 0) return;
+		const uniq = Array.from(new Set(miss.map((c) => c.text)));
 		const results = await Promise.all(uniq.map((u) => this.translateText(u)));
 		const map = new Map(uniq.map((u, i) => [u, results[i]]));
-		for (const c of toTranslate) {
+		for (const c of miss) {
 			const tr = map.get(c.text);
-			if (tr) c.node.nodeValue = tr;
+			if (tr) {
+				c.node.nodeValue = tr;
+				this.dom.recordApplied(c.node, "", c.text, tr);
+			}
 		}
 	}
 
@@ -306,6 +392,52 @@ export class SettingsTranslator {
 			/* eslint-enable @typescript-eslint/unbound-method -- 仅上述对象字面量需关闭 unbound-method 检查，恢复默认 */
 		}
 		const o = originals;
+		/** 缓存命中则同步替换 DOM，返回 true 表示无需异步翻译 */
+		/** 登记组件通道写入的映射，使「按插件重翻」能从已译 DOM 还原原文 */
+		const recordHookText = (el: HTMLElement, src: string, dst: string): void => {
+			if (el.firstChild && el.firstChild.nodeType === Node.TEXT_NODE) {
+				this.dom.recordApplied(el.firstChild, "", src, dst);
+			}
+		};
+		const applyCachedText = (
+			text: string,
+			el: HTMLElement | undefined,
+			field: "text" | "placeholder",
+		): boolean => {
+			if (!el) return true;
+			const cached = this.getCached(text);
+			if (cached === undefined) return false;
+			if (field === "placeholder") (el as HTMLInputElement).placeholder = cached;
+			else el.textContent = cached;
+			recordHookText(el, text, cached);
+			return true;
+		};
+		const applyCachedOption = (
+			sel: HTMLSelectElement | undefined,
+			value: string,
+			display: string,
+		): boolean => {
+			if (!sel) return true;
+			const cached = this.getCached(display);
+			if (cached === undefined) return false;
+			const opt = Array.from(sel.options).find((op) => op.value === value && op.text === display);
+			if (opt) {
+				opt.text = cached;
+				recordHookText(opt, display, cached);
+			}
+			return true;
+		};
+
+		/**
+		 * nameDisplay=both 时保留「已安装插件」列表的原名：那里由列表增强器把译名并列显示在原名之后，
+		 * 这里若再把原名改写成中文，就会出现「原名消失 / 译名重复」。
+		 */
+		const keepInstalledListName = (el: HTMLElement | undefined): boolean =>
+			Boolean(
+				el &&
+				this.getConfig().nameDisplay === "both" &&
+				el.closest(".setting-item[data-plugin-id]")
+			);
 
 		(Setting.prototype as unknown as { setName: (...a: unknown[]) => unknown }).setName = function (
 			this: { nameEl?: HTMLElement },
@@ -315,9 +447,14 @@ export class SettingsTranslator {
 			const ret = o.setName.apply(this, [name, ...rest]);
 			if (typeof name !== "string" || shouldSkip(name)) return ret;
 			const el = this.nameEl;
+			if (keepInstalledListName(el)) return ret;
+			if (el && applyCachedText(name, el, "text")) return ret;
 			if (el) {
 				void translateText(name).then((t) => {
-					if (t && el.textContent === name) el.textContent = t;
+					if (t && el.textContent === name) {
+						el.textContent = t;
+						recordHookText(el, name, t);
+					}
 				});
 			}
 			return ret;
@@ -343,9 +480,13 @@ export class SettingsTranslator {
 			const ret = o.setButtonText.apply(this, [text, ...rest]);
 			if (shouldSkip(text)) return ret;
 			const el = this.buttonEl;
+			if (el && applyCachedText(text, el, "text")) return ret;
 			if (el) {
 				void translateText(text).then((t) => {
-					if (t && el.textContent === text) el.textContent = t;
+					if (t && el.textContent === text) {
+						el.textContent = t;
+						recordHookText(el, text, t);
+					}
 				});
 			}
 			return ret;
@@ -360,11 +501,15 @@ export class SettingsTranslator {
 			const ret = o.addOption.apply(this, [value, display, ...rest]);
 			if (shouldSkip(display)) return ret;
 			const sel = this.selectEl;
+			if (sel && applyCachedOption(sel, value, display)) return ret;
 			if (sel) {
 				void translateText(display).then((t) => {
 					if (!t) return;
 					const opt = Array.from(sel.options).find((op) => op.value === value && op.text === display);
-					if (opt) opt.text = t;
+					if (opt) {
+						opt.text = t;
+						recordHookText(opt, display, t);
+					}
 				});
 			}
 			return ret;
@@ -378,15 +523,24 @@ export class SettingsTranslator {
 			const ret = o.addOptions.apply(this, [options, ...rest]);
 			const sel = this.selectEl;
 			if (sel) {
-				void Promise.all(
-					Object.entries(options).map(async ([value, display]) => {
-						if (shouldSkip(display)) return;
-						const t = await translateText(display);
-						if (!t) return;
-						const opt = Array.from(sel.options).find((op) => op.value === value && op.text === display);
-						if (opt) opt.text = t;
-					})
-				);
+				const pending: Array<[string, string]> = [];
+				for (const [value, display] of Object.entries(options)) {
+					if (shouldSkip(display)) continue;
+					if (!applyCachedOption(sel, value, display)) pending.push([value, display]);
+				}
+				if (pending.length > 0) {
+					void Promise.all(
+						pending.map(async ([value, display]) => {
+							const t = await translateText(display);
+							if (!t) return;
+							const opt = Array.from(sel.options).find((op) => op.value === value && op.text === display);
+							if (opt) {
+								opt.text = t;
+								recordHookText(opt, display, t);
+							}
+						})
+					);
+				}
 			}
 			return ret;
 		};
@@ -399,9 +553,13 @@ export class SettingsTranslator {
 			const ret = o.setPlaceholder.apply(this, [text, ...rest]);
 			if (shouldSkip(text)) return ret;
 			const el = this.inputEl;
+			if (el && applyCachedText(text, el, "placeholder")) return ret;
 			if (el) {
 				void translateText(text).then((t) => {
-					if (t && el.placeholder === text) el.placeholder = t;
+					if (t && el.placeholder === text) {
+						el.placeholder = t;
+						recordHookText(el, text, t);
+					}
 				});
 			}
 			return ret;

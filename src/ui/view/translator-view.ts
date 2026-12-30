@@ -61,6 +61,14 @@ import { cancelIdle } from "@shared/platform";
 /** 后台更新检测轮询间隔：对齐 stats 缓存 TTL（6h），避免过频网络请求 */
 const UPDATE_POLL_MS = 6 * 60 * 60 * 1000;
 
+/**
+ * 插件标题显示模式（全局偏好，卡片与原生已安装插件列表共用）。
+ * - translated：中文译名优先（点标题可切英文）
+ * - original：原标题优先（点标题可切中文）
+ * - both：原名不动，译名以浅灰小字并列附在原名后（不替换原名）
+ */
+export type NameDisplayMode = "translated" | "original" | "both";
+
 export interface ChinesePluginMarketSettings {
 	/** 已在足迹页查看过的评测；再次编辑后会重新标记为未读。 */
 	journalSeenIds: string[];
@@ -138,8 +146,15 @@ export interface ChinesePluginMarketSettings {
 	trendKeepDays: number;
 	/** 已安装插件有可用更新时，在列表卡片标红点提醒（轻量版，无后台轮询） */
 	notifyInstalledUpdates: boolean;
-	/** 插件标题显示模式：translated=中文译名优先（点标题可切英文）；original=原标题优先（点标题可切中文） */
-	nameDisplay: "translated" | "original";
+	/**
+	 * 插件标题显示模式：
+	 * - translated：中文译名优先（点标题可切英文）
+	 * - original：原标题优先（点标题可切中文）
+	 * - both：原名不动，译名以浅灰小字并列附在原名后（原生已安装插件列表同样显示译名）
+	 */
+	nameDisplay: NameDisplayMode;
+	/** 内部标记：已把旧默认「中文译名优先」一次性迁移到「原名 + 译名并列」（不再重复迁移） */
+	nameDisplayBothDefaultApplied?: boolean;
 	/** 插件启用组合预设（Profile）：命名快照，一键应用切换启用集。不碰自身。 */
 	profiles: PluginProfile[];
 	/** 选品对比集：用户暂存比对清单的插件 id（跨会话持久化） */
@@ -232,7 +247,8 @@ export const DEFAULT_SETTINGS: ChinesePluginMarketSettings = {
 	trendIntervalMs: 6 * 60 * 60 * 1000,
 	trendKeepDays: 90,
 	notifyInstalledUpdates: true,
-	nameDisplay: "translated",
+	nameDisplay: "both",
+	nameDisplayBothDefaultApplied: false,
 	profiles: [],
 	translateSettingsEnabled: false,
 	translateSettingsProvider: "free",

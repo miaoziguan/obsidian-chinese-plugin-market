@@ -707,9 +707,16 @@ async function handleCardSysTranslate(card: HTMLElement, ctx: CardRenderContext)
 		// 卡片已被复用给别的插件：只落库不回填 DOM，否则会显示错插件的译文
 		if (card.dataset.pluginId !== reqPluginId) return;
 		if (nameR) {
-			refs.nameSpan.textContent = nameR;
-			refs.nameSpan.classList.remove("pt-card-name--clickable", "pt-card-name--original");
-			refs.nameSpan.setCssStyles({ opacity: "1" });
+			if ((ctx.settings?.nameDisplay ?? "translated") === "both") {
+				// 并列模式：原名保持不动，最新译文写进译名小字位
+				refs.originalName.textContent = nameR;
+				refs.originalName.setCssStyles({ display: "" });
+				refs.nameSpan.parentElement?.classList.add("pt-card-name-block--both");
+			} else {
+				refs.nameSpan.textContent = nameR;
+				refs.nameSpan.classList.remove("pt-card-name--clickable", "pt-card-name--original");
+				refs.nameSpan.setCssStyles({ opacity: "1" });
+			}
 		}
 		if (descR) {
 			refs.descEl.textContent = descR;
@@ -748,8 +755,10 @@ export function applyCardState(
 	// 不再设置 aria-label：Obsidian 的 tooltip 系统会读取 aria-label 并渲染悬浮气泡，
 	// 与「标题/作者/安装状态」三段拼成的 tooltip 重叠且信息冗余（卡片内本身已可视）。
 	// 卡片内可见文字已覆盖这三条信息，对屏幕阅读器无实质损失。
-	// 标题显示模式（设置项 nameDisplay）：translated=中文译名优先；original=原标题优先。
-	// 两种模式下只要存在可用译名，标题都可点击在「译名 / 原名」间临时切换。
+	// 标题显示模式（设置项 nameDisplay）：
+	// - translated：中文译名优先，点标题切英文
+	// - original：原标题优先，点标题切中文
+	// - both：原名不动，译名以浅灰小字并列附在原名后（不替换原名，也不再需要点击切换）
 	const translatedName = cleanChineseSpaces(result?.translatedName || plugin.name);
 	const origName = plugin.name;
 	const hasTranslation = !!result?.translatedName && result?.source !== "original";
@@ -758,9 +767,14 @@ export function applyCardState(
 	// 局部 settings 兜底：下方 updateBadge / healthBadge 等多处直接读设置项，统一用 ?? {} 避免整段崩溃。
 	const settings = ctx.settings ?? {};
 	const nameDisplay = settings.nameDisplay ?? "translated";
-	const displayName = nameDisplay === "original" ? origName : translatedName;
+	/** 并列模式：原名 + 译名同时展示 */
+	const showBoth = nameDisplay === "both";
+	const displayName = nameDisplay === "translated" ? translatedName : origName;
 	const altName = displayName === origName ? translatedName : origName;
 	const isTranslated = hasTranslation;
+	/** 并列模式下译名片段是否展示（无译名、或译名与原名相同则不重复显示） */
+	const showBothZh =
+		showBoth && hasTranslation && cleanChineseSpaces(translatedName) !== cleanChineseSpaces(origName);
 
 	// 收藏 / 推荐态
 	cardEl.classList.toggle("is-favorited", isFav);
@@ -777,15 +791,23 @@ export function applyCardState(
 	refs.nameSpan.dataset.displayName = displayName;
 	// altName：点标题切换到的「另一语言」（translated 模式=原名；original 模式=译名）
 	refs.nameSpan.dataset.altName = altName;
-	refs.originalName.setCssStyles({ display: "none" }); // 始终隐藏，点击标题切换取而代之
+	// 名称块「原名 + 译名并列」排版开关（CSS 据此类名把副标行内化并加分隔符）
+	refs.nameSpan.parentElement?.classList.toggle("pt-card-name-block--both", showBothZh);
+	if (showBothZh) {
+		refs.originalName.textContent = translatedName;
+		refs.originalName.setCssStyles({ display: "" });
+	} else {
+		refs.originalName.textContent = "";
+		refs.originalName.setCssStyles({ display: "none" }); // 其余模式：点击标题切换取而代之
+	}
 	// AI/本地语义搜索命中词高亮（highlightTerms 由 ctx.aiSearchResult 携带）
 	const hl = ctx.aiSearchResult?.highlightTerms;
-	if (!isTranslated) {
-		// 无翻译 / 未翻译：标题即原名或中文，无切换
+	if (!isTranslated || showBothZh) {
+		// 无翻译 / 未翻译 / 并列模式：标题不可点击切换（并列模式两种语言都已展示）
 		refs.nameSpan.classList.remove("pt-card-name--clickable", "pt-card-name--original");
 		highlightInto(refs.nameSpan, displayName, hl);
 		refs.nameSpan.setCssStyles({ opacity: "1" });
-		refs.nameSpan.title = result?.source === "original" ? t("card.original.hint") : "";
+		refs.nameSpan.title = !isTranslated && result?.source === "original" ? t("card.original.hint") : "";
 		refs.nameSpan.removeAttribute("role");
 		refs.nameSpan.removeAttribute("tabindex");
 		refs.nameSpan.removeAttribute("aria-pressed");

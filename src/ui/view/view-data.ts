@@ -36,15 +36,27 @@ export function scheduleBm25Warmup(ctx: ViewContext): void {
 	if (previous !== undefined) cancelIdle(previous);
 	warmups.delete(ctx);
 	if (ctx.disposed || !ctx.plugins?.length) return;
-	// 空闲期再构建：BM25 构建是纯 CPU 同步任务（实测约 600ms），原先用 setTimeout(0)
+	// 空闲期再构建：BM25 构建是纯 CPU 同步任务（1.2 万插件实测约 1 秒），原先用 setTimeout(0)
 	// 会在数据就绪后立刻抢占主线程——插件刚更新完再打开视图时正好撞上，表现为卡顿。
 	// requestIdle 带 timeout 兜底（不会无限拖延），且在缺少 requestIdleCallback 的
 	// 移动端 WebView 上自动降级为 setTimeout。
+	// 构建走异步分片版（每片约 30ms 让出主线程），不再产生 1 秒级长任务。
 	warmups.set(ctx, requestIdle(() => {
 		warmups.delete(ctx);
 		if (ctx.disposed) return;
 		try {
-			ctx.translator.aiSearcher.getBm25Index(prepareSearchPlugins(ctx.plugins, ctx.translator.cache));
+			const prepared = prepareSearchPlugins(ctx.plugins, ctx.translator.cache);
+			const searcher = ctx.translator.aiSearcher as unknown as {
+				warmBm25Index?: (plugins: typeof prepared) => Promise<unknown>;
+				getBm25Index: (plugins: typeof prepared) => unknown;
+			};
+			if (typeof searcher.warmBm25Index === "function") {
+				// 分片构建：失败/被取消都不致命，首次搜索会照常惰性构建
+				void Promise.resolve(searcher.warmBm25Index(prepared)).catch(() => {});
+			} else {
+				// 兼容仅提供同步接口的调用方（测试替身等）
+				searcher.getBm25Index(prepared);
+			}
 		} catch {
 			// 预热失败不致命：首次搜索照常惰性构建
 		}
@@ -998,13 +1010,38 @@ export function refreshCardTranslation(ctx: ViewContext, id: string, result: Tra
 		if (!card) return;
 		const plugin = getPluginMap(ctx).get(id);
 		if (!plugin) return;
-			const nameEl = q(card, ".pt-card-name");
-			const descEl = q(card, ".pt-card-desc");
-		if (nameEl) nameEl.setText(cleanChineseSpaces(result.translatedName));
+		const nameEl = q(card, ".pt-card-name");
+		const descEl = q(card, ".pt-card-desc");
+		// 「原名 + 译名并列」模式：原名保持不动，译名写进副标小字位（与 applyCardState 同口径）
+		const showBoth = (ctx.settings?.nameDisplay ?? "translated") === "both";
+		const translatedName = cleanChineseSpaces(result.translatedName);
+		const hasName = result.source !== "original" && Boolean(translatedName);
 		if (descEl) {
 			descEl.setText(cleanChineseSpaces(result.translatedDesc));
 			descEl.classList.remove("pt-desc-pending"); // S4：译文到位，撤掉微光占位态
 		}
+		if (showBoth) {
+			if (nameEl) {
+				nameEl.setText(plugin.name);
+				nameEl.classList.remove("pt-card-name--clickable", "pt-card-name--original");
+			}
+			if (nameEl?.parentElement) {
+				nameEl.parentElement.classList.toggle("pt-card-name-block--both", hasName);
+			}
+			const bothSubEl = q(card, ".pt-card-original-name");
+			if (bothSubEl) {
+				if (hasName) {
+					bothSubEl.textContent = translatedName;
+					bothSubEl.className = "pt-card-original-name";
+					bothSubEl.setCssStyles({ display: "" });
+				} else {
+					bothSubEl.textContent = "";
+					bothSubEl.setCssStyles({ display: "none" });
+				}
+			}
+			return;
+		}
+		if (nameEl) nameEl.setText(translatedName);
 		// 副标：在线翻译完成后同步状态，使其从「未翻译」翻转为「在线翻译」
 		const subEl = q(card, ".pt-card-original-name");
 		if (subEl) {

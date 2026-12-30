@@ -19,6 +19,8 @@ function makePlugin() {
 		saveCredentials: vi.fn(async () => {}),
 		loadFavorites: vi.fn(async () => null),
 		saveFavorites: vi.fn(async () => {}),
+		loadSettingsTranslateCache: vi.fn(async () => null),
+		saveSettingsTranslateCache: vi.fn(async () => {}),
 		loadTranslatorCache: vi.fn(async () => null),
 		loadSeededTranslatorCache: vi.fn(async () => null),
 		saveTranslatorCache: vi.fn(async () => {}),
@@ -62,6 +64,19 @@ describe("Plugin 持久化契约（P0 回归）", () => {
 		expect(saveData).toHaveBeenCalledTimes(1);
 		await vi.advanceTimersByTimeAsync(300);
 		expect(saveData).toHaveBeenCalledTimes(1);
+	});
+
+	it("旧内联译名字段永不写回 data.json（settings 里残留也会被兜底剔除）", async () => {
+		const { plugin, saveData } = makePlugin();
+		// 模拟历史残留：settings 上还挂着旧内联字段（如 loadSettings 剥离顺序出错时的状态）
+		(plugin.settings as unknown as Record<string, unknown>)._translatorCache = {
+			a: { translatedName: "甲", translatedDesc: "d", source: "bulk" },
+		};
+		(plugin.settings as unknown as Record<string, unknown>)._seenPluginIds = ["a"];
+		await plugin.flushSaveSettings();
+		const payload = saveData.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+		expect(payload._translatorCache).toBeUndefined();
+		expect(payload._seenPluginIds).toBeUndefined();
 	});
 
 	it("本地模型旧默认值迁移：all-MiniLM-L6-v2 / bge-small-zh-v1.5 → multilingual-e5-small", async () => {

@@ -968,22 +968,61 @@ describe("ensureDataLoaded：加载决策与状态机", () => {
 			return { ctx, searcher };
 		}
 
-		it("译文合并后的预热与第一次本地搜索共享同一个索引", async () => {
+		it("译文合并后的预热与第一次本地搜索共享同一个索引（走分片预热，不再整块同步构建）", async () => {
 			const { ctx, searcher } = setup();
 			ctx.translatedResults = {};
-			const build = vi.spyOn(searcher, "getBm25Index");
+			const warm = vi.spyOn(searcher, "warmBm25Index");
+			const syncBuild = vi.spyOn(searcher, "getBm25Index");
 			buildSearchIndex(ctx);
 			vi.advanceTimersByTime(60);
-			const warmed = build.mock.results[0].value;
+			expect(warm).toHaveBeenCalledTimes(1);
+			const warmed = await warm.mock.results[0].value;
+			expect(warmed).not.toBeNull();
 			const args = prepareSearchPlugins(ctx.plugins, ctx.translator.cache);
 			const result = await searcher.localSearch("日历", args);
 			expect(result.rankedIds).toContain("a");
+			// 预热完成后首次本地搜索复用同一索引，全程走分片预热、不触发同步重建
+			expect(syncBuild).not.toHaveBeenCalled();
+			expect(warm).toHaveBeenCalledTimes(2);
+			expect(await warm.mock.results[1].value).toBe(warmed);
 			expect(searcher.getBm25Index(args)).toBe(warmed);
+		});
+
+		it("searcher 仅提供同步 getBm25Index 时走兼容回退", () => {
+			const { ctx, searcher } = setup();
+			(searcher as unknown as { warmBm25Index?: unknown }).warmBm25Index = undefined;
+			const build = vi.spyOn(searcher, "getBm25Index");
+			scheduleBm25Warmup(ctx);
+			vi.advanceTimersByTime(60);
+			expect(build).toHaveBeenCalledTimes(1);
+		});
+
+		it("空闲回调执行前视图已卸载 / 无插件 → 不构建", () => {
+			const { ctx, searcher } = setup();
+			const warm = vi.spyOn(searcher, "warmBm25Index");
+			scheduleBm25Warmup(ctx);
+			(ctx as unknown as { disposed: boolean }).disposed = true;
+			vi.advanceTimersByTime(60);
+			expect(warm).not.toHaveBeenCalled();
+			(ctx as unknown as { disposed: boolean }).disposed = false;
+			(ctx as unknown as { plugins: unknown[] }).plugins = [];
+			scheduleBm25Warmup(ctx);
+			vi.advanceTimersByTime(60);
+			expect(warm).not.toHaveBeenCalled();
+		});
+
+		it("分片预热抛错/拒绝不致命，不向调用方冒泡", () => {
+			const { ctx, searcher } = setup();
+			vi.spyOn(searcher, "warmBm25Index").mockRejectedValue(new Error("warm failed"));
+			expect(() => {
+				scheduleBm25Warmup(ctx);
+				vi.advanceTimersByTime(60);
+			}).not.toThrow();
 		});
 
 		it("合并多次预热，只使用执行时的最新译文；卸载取消任务", () => {
 			const { ctx, searcher } = setup();
-			const build = vi.spyOn(searcher, "getBm25Index");
+			const build = vi.spyOn(searcher, "warmBm25Index");
 			scheduleBm25Warmup(ctx);
 			ctx.translator.cache.a.translatedName = "最新日历";
 			scheduleBm25Warmup(ctx);

@@ -25,6 +25,9 @@ function makePlugin(extra: Record<string, any> = {}) {
 		manifest: { id: "chinese-plugin-market", version: "1.0.0" },
 		app: { workspace: { getLeavesOfType: vi.fn(() => []) } },
 		settings: {},
+		storage: {
+			saveSettingsTranslateCache: vi.fn(async () => {}),
+		},
 		indexRefreshTimer: null as number | null,
 		localIndexUnloadRequested: false,
 		_saveTranslatorDataTimer: null as number | null,
@@ -61,6 +64,7 @@ describe("onunload：卸载期资源释放与兜底落盘（1065-1114）", () =>
 		expect((plugin as AnyPlugin).settingsTranslator.disable).toHaveBeenCalled();
 		expect((plugin as AnyPlugin).settingsTranslator.exportCache).toHaveBeenCalled();
 		expect((plugin as AnyPlugin).settings.settingsTranslateCache).toEqual({ cached: 1 });
+		expect((plugin as AnyPlugin).storage.saveSettingsTranslateCache).toHaveBeenCalledWith({ cached: 1 });
 		// 清理翻译数据防抖定时器
 		expect((plugin as AnyPlugin)._saveTranslatorDataTimer).toBeNull();
 		// 防抖取消已触发

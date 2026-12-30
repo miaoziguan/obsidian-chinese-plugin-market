@@ -89,6 +89,14 @@ export class PluginStorage {
 	private get favoritesFilePath(): string {
 		return `.obsidian/plugins/${this.pluginId}/favorites.json`;
 	}
+	private get settingsTranslateCacheFilePath(): string {
+		return `.obsidian/plugins/${this.pluginId}/settings-translate-cache.json`;
+	}
+	private get settingsTranslateCacheBakFilePath(): string {
+		return `.obsidian/plugins/${this.pluginId}/settings-translate-cache.json.bak`;
+	}
+	/** 串行写队列：保证清空/防抖/卸载三个入口的写盘按调用顺序完成，旧写不能覆盖新写 */
+	private settingsTranslateWriteChain: Promise<void> = Promise.resolve();
 	private get credentialsFilePath(): string {
 		return `.obsidian/plugins/${this.pluginId}/credentials.json`;
 	}
@@ -378,6 +386,77 @@ export class PluginStorage {
 			}
 		} catch (e: unknown) {
 			logger.warn("[Chinese Plugin Market] 读取收藏失败，将重置为空：", e);
+		}
+		return null;
+	}
+
+	// ── 设置页翻译缓存（独立 settings-translate-cache.json，避免大译文随每次设置保存重写 data.json） ──
+
+	/** 判断缓存文件内容是否合法（只备份「上一次可读」的内容，避免坏文件覆盖好 .bak） */
+	private parseSettingsTranslateCache(text: string): Record<string, string> | null {
+		try {
+			const parsed = JSON.parse(text) as Record<string, unknown>;
+			if (
+				parsed &&
+				typeof parsed === "object" &&
+				parsed.cache &&
+				typeof parsed.cache === "object" &&
+				!Array.isArray(parsed.cache)
+			) {
+				return parsed.cache as Record<string, string>;
+			}
+		} catch { /* 非合法 JSON */ }
+		return null;
+	}
+
+	/**
+	 * 写设置页翻译缓存；空对象也会落盘（保证「清空缓存」跨会话生效）。
+	 * 串行排队 + 写前 .bak 备份，避免并发乱序或文件损坏导致译文全丢。
+	 */
+	saveSettingsTranslateCache(cache: Record<string, string>): Promise<void> {
+		const next = this.settingsTranslateWriteChain.then(() => this.writeSettingsTranslateCache(cache));
+		// 单次失败不影响后续排队任务
+		this.settingsTranslateWriteChain = next.catch(() => {});
+		return next;
+	}
+
+	private async writeSettingsTranslateCache(cache: Record<string, string>): Promise<void> {
+		const path = this.settingsTranslateCacheFilePath;
+		const bak = this.settingsTranslateCacheBakFilePath;
+		try {
+			if (await this.storage.exists(path)) {
+				const text = await this.storage.read(path);
+				if (this.parseSettingsTranslateCache(text)) await this.storage.write(bak, text);
+			}
+		} catch (e: unknown) {
+			logger.warn("[Chinese Plugin Market] 备份设置页翻译缓存失败，保留旧 .bak：", e);
+		}
+		try {
+			await this.storage.write(path, JSON.stringify({ savedAt: Date.now(), cache }));
+		} catch (e: unknown) {
+			logger.warn("[Chinese Plugin Market] 保存设置页翻译缓存失败：", e);
+		}
+	}
+
+	/**
+	 * 读设置页翻译缓存：独立文件 → .bak 备份 → 旧版 data.json 内嵌键。
+	 * 三者皆不可用返回 null（调用方按空缓存处理）。
+	 * @param legacyData 主 data.json 落盘对象（旧版把缓存内联在主 data.json，首次读取即迁移）
+	 */
+	async loadSettingsTranslateCache(legacyData?: Record<string, unknown>): Promise<Record<string, string> | null> {
+		for (const file of [this.settingsTranslateCacheFilePath, this.settingsTranslateCacheBakFilePath]) {
+			try {
+				if (await this.storage.exists(file)) {
+					const parsed = this.parseSettingsTranslateCache(await this.storage.read(file));
+					if (parsed) return parsed;
+				}
+			} catch (e: unknown) {
+				logger.warn(`[Chinese Plugin Market] 读取设置页翻译缓存 ${file} 失败：`, e);
+			}
+		}
+		const legacy = legacyData?.["settingsTranslateCache"];
+		if (legacy && typeof legacy === "object" && !Array.isArray(legacy)) {
+			return legacy as Record<string, string>;
 		}
 		return null;
 	}

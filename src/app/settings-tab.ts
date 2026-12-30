@@ -12,7 +12,7 @@ import { makeT, type I18nKey } from "@shared/i18n";
 import { buildOpenAIEndpoint, isLocalBaseUrl, isAISearchUsable } from "@shared/utils";
 import { BaiduTranslateClient } from "@translation/api/baidu";
 import { isWebGPUAvailable } from "@semantic/embedding";
-import { asAppInternals } from "@data/platform/obsidian-internals";
+import { asAppInternals, type PluginManifestLike } from "@data/platform/obsidian-internals";
 import { VIEW_TYPE } from "@shared/constants";
 import { logger } from "@shared/logger";
 import type { ChinesePluginMarketView } from "@ui/view/translator-view";
@@ -229,10 +229,11 @@ export class TranslatorSettingTab extends PluginSettingTab {
 						control: {
 							type: "dropdown",
 							key: "nameDisplay",
-							defaultValue: "translated",
+							defaultValue: "both",
 							options: {
 								translated: this.t("settings.prefs.nameDisplay.translated"),
 								original: this.t("settings.prefs.nameDisplay.original"),
+								both: this.t("settings.prefs.nameDisplay.both"),
 							},
 						},
 					},
@@ -895,6 +896,11 @@ export class TranslatorSettingTab extends PluginSettingTab {
 						desc: this.t("settings.translateSettings.clearCache.desc"),
 						render: (setting) => this.renderClearSettingsCache(setting),
 					},
+					{
+						name: this.t("settings.translateSettings.retranslate"),
+						desc: this.t("settings.translateSettings.retranslate.desc"),
+						render: (setting) => this.renderRetranslateSettings(setting),
+					},
 				],
 			},
 			{
@@ -1006,6 +1012,7 @@ export class TranslatorSettingTab extends PluginSettingTab {
 						this.plugin.settingsTranslator?.enable();
 					} else {
 						this.plugin.settingsTranslator?.disable();
+						this.plugin.flushSettingsTranslateCache();
 					}
 					await this.plugin.flushSaveSettings();
 				})
@@ -1026,11 +1033,68 @@ export class TranslatorSettingTab extends PluginSettingTab {
 						onConfirm: () => {
 							this.plugin.settingsTranslator?.clearCache();
 							this.plugin.settings.settingsTranslateCache = {};
+							this.plugin.flushSettingsTranslateCache(); // 清空独立缓存文件，避免重启后旧缓存复活
 							new Notice(this.t("settings.translateSettings.cleared"));
 						},
 					}),
 				)
 		);
+	}
+
+	/** 设置页翻译：按插件重翻（选择目标插件 → 打开其设置页 → 绕过缓存重翻） */
+	private renderRetranslateSettings(setting: Setting): void {
+		const nameOf = (m: PluginManifestLike | undefined): string =>
+			typeof m?.name === "string" && m.name.trim() ? m.name : "";
+		const manifests = asAppInternals(this.app).plugins?.manifests ?? {};
+		const options = Object.entries(manifests)
+			.filter(([id, m]) => id !== this.plugin.manifest.id && nameOf(m))
+			.sort((a, b) => nameOf(a[1]).localeCompare(nameOf(b[1])));
+		let selected = "";
+		setting.addDropdown((dd) => {
+			dd.addOption("", this.t("settings.translateSettings.retranslate.select"));
+			for (const [id, m] of options) dd.addOption(id, nameOf(m) || id);
+			dd.onChange((v) => {
+				selected = v;
+			});
+		});
+		setting.addButton((btn) =>
+			btn
+				.setButtonText(this.t("settings.translateSettings.retranslate.btn"))
+				.setTooltip(this.t("settings.translateSettings.retranslate.tip"))
+				.onClick(() => void this.retranslatePluginSettings(selected))
+		);
+	}
+
+	private async retranslatePluginSettings(pluginId: string): Promise<void> {
+		if (!pluginId) {
+			new Notice(this.t("settings.translateSettings.retranslate.noPlugin"));
+			return;
+		}
+		if (!this.plugin.settings.translateSettingsEnabled) {
+			new Notice(this.t("settings.translateSettings.retranslate.disabled"));
+			return;
+		}
+		const setting = asAppInternals(this.app).setting;
+		if (!setting?.openTabById) {
+			new Notice(this.t("settings.translateSettings.retranslate.fail"));
+			return;
+		}
+		setting.open?.();
+		setting.openTabById(pluginId);
+		// 等目标插件设置页渲染完成并成为当前 activeTab，再强制重翻（最多 4s）
+		const startedAt = Date.now();
+		while (Date.now() - startedAt < 4000) {
+			const written = await this.plugin.settingsTranslator?.forceRetranslateCurrentPage(pluginId);
+			if (written !== undefined && written >= 0) {
+				const manifest = asAppInternals(this.app).plugins?.manifests?.[pluginId];
+				const name = typeof manifest?.name === "string" && manifest.name ? manifest.name : pluginId;
+				new Notice(this.t("settings.translateSettings.retranslate.done", { name, n: String(written) }));
+				this.plugin.flushSettingsTranslateCache(); // 立即落盘覆写后的译文
+				return;
+			}
+			await new Promise((r) => window.setTimeout(r, 150));
+		}
+		new Notice(this.t("settings.translateSettings.retranslate.fail"));
 	}
 
 	/** 读取当前真正启用的插件 id 集合（来自 app.plugins.enabledPlugins，不依赖视图是否打开） */
@@ -1163,6 +1227,8 @@ export class TranslatorSettingTab extends PluginSettingTab {
 				const view = leaf.view as unknown as { invalidateAndRender?: (preserveScroll: boolean) => void };
 				view.invalidateAndRender?.(false);
 			}
+			// 原生「已安装插件」列表同样按新模式显示/隐藏译名
+			this.plugin.settingsIntegration?.requestRefresh();
 		}
 		return this.plugin.flushSaveSettings();
 	}
