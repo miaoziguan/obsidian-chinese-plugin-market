@@ -60,7 +60,7 @@ describe("scanVaultTM：TM 记忆库双向回灌（2506-2577）", () => {
 		for (let i = 0; i < 401; i++) mtimes[`p${i}.md`] = 111;
 		const snap = { entries: {}, idsByPath: {}, mtimes };
 		const plugin = makePlugin(mtimes, { loadTMApprovedSnapshot: vi.fn(async () => snap) });
-		const spy = vi.spyOn(globalThis, "setTimeout");
+		const spy = vi.spyOn(window, "setTimeout");
 		try {
 			await (plugin as AnyPlugin).scanVaultTM();
 			const yields = spy.mock.calls.filter((c) => c[1] === 0).length;
