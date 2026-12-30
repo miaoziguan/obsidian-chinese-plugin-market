@@ -259,7 +259,7 @@ export class SqliteVectorStore {
 			}
 			if (chunk.size > 0) await onChunk?.(chunk);
 			// 还有下一页时让出主线程一个宏任务，让鼠标/渲染有机会响应
-			if (pending) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+			if (pending) await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 		}
 		logger.debug(`[Chinese Plugin Market] 探针：getAllVecsChunked ${out.size} 条（片大小 ${size}）=${Date.now() - t0}ms`);
 		return out;

@@ -109,6 +109,8 @@ function makePlugin(settings: Record<string, unknown> = {}, extra: Record<string
 	const addCommand = vi.fn();
 	const removeCommand = vi.fn();
 	const flushSaveSettings = vi.fn(async () => {});
+	// saveFilterState 走 300ms 防抖 saveSettings，测试替身不触发真实落盘链路
+	const saveSettings = vi.fn();
 	const recordInstallDiff = vi.fn(async () => {});
 	const refreshOpenViews = vi.fn();
 	const renameSnippetPrompt = vi.fn();
@@ -132,6 +134,7 @@ function makePlugin(settings: Record<string, unknown> = {}, extra: Record<string
 		addCommand,
 		removeCommand,
 		flushSaveSettings,
+		saveSettings,
 		recordInstallDiff,
 		refreshOpenViews,
 		renameSnippetPrompt,

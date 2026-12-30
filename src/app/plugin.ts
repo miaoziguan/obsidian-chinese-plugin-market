@@ -2799,7 +2799,7 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 				pending.push(p); // 新增 / 修改 → 需重扫
 			}
 			if (i > 0 && i % TM_SCAN_YIELD_EVERY === 0) {
-				await new Promise<void>((resolve) => setTimeout(resolve, 0));
+				await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
 			}
 		}
 		// 删除检测：快照里记录过、但当前文件列表已不存在的笔记 → 从 tmApproved 移除
