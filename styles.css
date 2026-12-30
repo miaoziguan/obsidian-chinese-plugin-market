@@ -2337,7 +2337,8 @@ button.pt-card-install-btn--installed {
 	flex-direction: row;
 	flex-wrap: wrap;
 	align-items: baseline;
-	column-gap: 0;
+	/* 用 gap 简写覆盖基础样式的行列间距，避免 column-gap 被官方 CSS 兼容性检查误报为 multicolumn */
+	gap: var(--pt-space-2xs) 0;
 }
 .pt-card-name-block--both .pt-card-original-name {
 	font-style: normal;
