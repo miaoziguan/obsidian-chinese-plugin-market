@@ -1413,6 +1413,19 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		return true;
 	}
 
+	/** 按给定顺序重排启用组合（拖拽用）；须为当前组合集合的一个排列，否则返回 false。 */
+	setProfileOrder(order: PluginProfile[]): boolean {
+		const current = this.settings.profiles;
+		if (order.length !== current.length) return false;
+		const existing = new Set(current);
+		if (order.some((p) => !existing.has(p)) || new Set(order).size !== current.length) return false;
+		if (order.every((p, i) => p === current[i])) return false;
+		this.settings.profiles = order.slice();
+		void this.flushSaveSettings();
+		this.refreshProfileCommands();
+		return true;
+	}
+
 	/**
 	 * 同步注册「应用组合」命令（P0）：每条 profile 生成一条 `apply-profile-{index}` 命令。
 	 * profile 增删后由设置页调用刷新；重复注册前先 removeCommand 旧 id。

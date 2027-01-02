@@ -248,6 +248,22 @@ describe("applyProfile / saveCurrentAsProfile / refreshProfileCommands：组合�
 		expect(plugin.settings.profiles[0]).toMatchObject({ enabled: [] });
 	});
 
+	it("setProfileOrder：拖拽新顺序生效并落盘，非法或相同顺序返回 false", () => {
+		const a = profile("A");
+		const b = profile("B");
+		const c = profile("C");
+		const { plugin, flushSaveSettings } = makePlugin({ settings: { profiles: [a, b, c] } });
+		const refresh = vi.spyOn(plugin, "refreshProfileCommands");
+		expect(plugin.setProfileOrder([a, b, c])).toBe(false);
+		expect(plugin.setProfileOrder([a, b])).toBe(false);
+		expect(plugin.setProfileOrder([a, a, c])).toBe(false);
+		expect(flushSaveSettings).not.toHaveBeenCalled();
+		expect(plugin.setProfileOrder([b, c, a])).toBe(true);
+		expect(plugin.settings.profiles.map((p: PluginProfile) => p.name)).toEqual(["B", "C", "A"]);
+		expect(flushSaveSettings).toHaveBeenCalled();
+		expect(refresh).toHaveBeenCalled();
+	});
+
 	it("moveProfile：上移/下移生效并落盘、刷新命令；越界返回 false", () => {
 		const { plugin, flushSaveSettings } = makePlugin({
 			settings: { profiles: [profile("A"), profile("B"), profile("C")] },

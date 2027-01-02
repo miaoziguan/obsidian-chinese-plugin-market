@@ -18,6 +18,7 @@ import { VIEW_TYPE } from "@shared/constants";
 import { logger } from "@shared/logger";
 import type { ChinesePluginMarketView } from "@ui/view/translator-view";
 import { CONTRIBUTORS, contributorGitHubUrl } from "@shared/contributors";
+import { bindDragReorder } from "@ui/dom/drag-reorder";
 import { CssSnippetSettingsList } from "@ui/settings/css-snippet-settings-list";
 import { localPhaseMs, PHASE, type SearchTimingSnapshot } from "@domain/search/search-timing";
 import type { SearchMatchDiagnosticsSnapshot } from "@domain/search/query-intent";
@@ -825,6 +826,15 @@ export class TranslatorSettingTab extends PluginSettingTab {
 									this.update();
 								});
 							}
+							// 自由拖拽排序（与上下移按钮并存）
+							const profileRows = Array.from(setting.controlEl.querySelectorAll<HTMLElement>(".pt-profile-row"));
+							bindDragReorder(
+								() => profileRows.map((el, i) => ({ el, key: String(i) })),
+								(nextKeys) => {
+									const next = nextKeys.map((k) => list[Number(k)]);
+									if (this.plugin.setProfileOrder(next)) this.update();
+								},
+							);
 							// 保存当前为预设（输入框 + 按钮同一行，flex 适配）
 							const saveRow = setting.controlEl.createDiv({ cls: "pt-profile-save-row" });
 							const nameInput = saveRow.createEl("input", {

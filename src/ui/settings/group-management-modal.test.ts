@@ -125,6 +125,36 @@ describe("GroupManagementModal", () => {
 		expect(snapshot().order).toEqual(["2", "3", "1"]);
 	});
 
+	it("分组行支持拖拽自由排序，拖完按新顺序落盘", () => {
+		const { store, snapshot } = createStore({
+			groups: { all: "全部", other: "其他", "1": "外观", "2": "数据", "3": "写作" },
+		});
+		const modal = openWith(store);
+		const rows = () => Array.from(modal.contentEl.querySelectorAll<HTMLElement>(".cpm-group-row"));
+		expect(rows().every((r) => r.draggable)).toBe(true);
+		for (const r of rows()) r.getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 } as DOMRect);
+		const dt = () => {
+			const map = new Map<string, string>();
+			return {
+				effectAllowed: "",
+				dropEffect: "",
+				setData: (k: string, v: string) => map.set(k, v),
+				getData: (k: string) => map.get(k) ?? "",
+			};
+		};
+		const withDt = (ev: Event) => Object.defineProperty(ev, "dataTransfer", { value: dt() });
+		const start = new Event("dragstart", { bubbles: true });
+		withDt(start);
+		rows()[0].dispatchEvent(start);
+		const drop = new MouseEvent("drop", { bubbles: true, cancelable: true, clientY: 5 });
+		withDt(drop);
+		rows()[2].dispatchEvent(drop);
+		// clientY=5 落在第三行中线之前 → 插到「写作」前面
+		expect(snapshot().order).toEqual(["2", "1", "3"]);
+		expect(Array.from(modal.contentEl.querySelectorAll(".cpm-group-row .setting-item-name")).map((e) => e.textContent?.trim()))
+			.toEqual(["数据", "外观", "写作"]);
+	});
+
 	it("空名不写入 store", () => {
 		const { store, snapshot } = createStore();
 		const modal = openWith(store);

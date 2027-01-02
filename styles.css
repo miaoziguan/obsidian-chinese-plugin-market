@@ -6742,6 +6742,16 @@ button.pt-card-install-btn--installed {
 	margin-top: 12px;
 	width: 100%;
 }
+/* 拖拽排序视觉反馈（分组管理 / 启用组合共用） */
+.pt-drag-row--dragging {
+	opacity: 0.45;
+}
+.pt-drag-row--drop-before {
+	box-shadow: inset 0 2px 0 var(--interactive-accent);
+}
+.pt-drag-row--drop-after {
+	box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
 
 /* 设置页：鸣谢清单（硬编码贡献者，每行名字可点击跳 GitHub）
    主布局在 renderThanks 里用内联样式强制（特异性最高），这里仅作兜底/细节样式。 */

@@ -30,6 +30,7 @@ import {
 	getGroupColor,
 } from "@domain/manage/group";
 import { GROUP_OTHER } from "@domain/manage/types";
+import { bindDragReorder } from "@ui/dom/drag-reorder";
 import type { GroupManageStore } from "./group-manage-store";
 
 const DEFAULT_COLOR = "#7f6df2";
@@ -127,6 +128,15 @@ export class GroupManagementModal extends Modal {
 			const { key, name } = custom[i];
 			this.renderRow(key, name, counts[key] ?? 0, i, custom.length);
 		}
+		// 自由拖拽排序（与每行上下移按钮并存）；拖完按新顺序落盘并重画
+		const rowEls = Array.from(this.listEl.querySelectorAll<HTMLElement>(".cpm-group-row"));
+		bindDragReorder(
+			() => rowEls.map((el, i) => ({ el, key: custom[i].key })),
+			(next) => {
+				this.store.saveGroupOrder(next);
+				this.renderList();
+			},
+		);
 	}
 
 	private renderRow(key: string, name: string, count: number, index: number, total: number): void {

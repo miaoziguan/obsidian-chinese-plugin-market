@@ -213,6 +213,39 @@ describe("buildToolbar：事件处理器与模式切换", () => {
 		expect(ctx.profiles.map((p) => p.name)).toEqual(["B", "C", "A"]);
 	});
 
+	it("组合预设排序弹窗支持拖拽自由排序并落盘", () => {
+		const profiles = [
+			{ name: "A", enabled: [] },
+			{ name: "B", enabled: [] },
+			{ name: "C", enabled: [] },
+		];
+		const { ctx } = makeCtx({ profiles: profiles as never });
+		buildToolbar(ctx, { suppressResizeMeasure: false, advancedAnimTimer: 0 });
+		click(ctx.contentEl.querySelector(".pt-profile-dropdown")!);
+		lastMenu().items.at(-1)!.cb!();
+		const modal = document.body.querySelector(".pt-profile-sort-modal")!;
+		const rows = () => Array.from(modal.querySelectorAll<HTMLElement>(".pt-profile-sort-row"));
+		expect(rows().every((r) => r.draggable)).toBe(true);
+		for (const r of rows()) r.getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20 } as DOMRect);
+		const dt = () => {
+			const map = new Map<string, string>();
+			return {
+				effectAllowed: "", dropEffect: "",
+				setData: (k: string, v: string) => map.set(k, v),
+				getData: (k: string) => map.get(k) ?? "",
+			};
+		};
+		const withDt = (ev: Event) => Object.defineProperty(ev, "dataTransfer", { value: dt() });
+		const start = new Event("dragstart", { bubbles: true });
+		withDt(start);
+		rows()[0].dispatchEvent(start);
+		const drop = new MouseEvent("drop", { bubbles: true, cancelable: true, clientY: 5 });
+		withDt(drop);
+		rows()[2].dispatchEvent(drop);
+		expect(ctx.profiles.map((p) => p.name)).toEqual(["B", "A", "C"]);
+		expect(ctx.saveSettings).toHaveBeenCalled();
+	});
+
 	it("组合预设菜单：已是当前组合时不重复切换（弹「当前生效」提示）", () => {
 		const { ctx } = makeCtx({
 			profiles: [{ id: "p1", name: "当前", enabled: ["x"] }],

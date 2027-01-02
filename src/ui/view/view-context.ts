@@ -113,6 +113,8 @@ export interface ViewContext {
 	pluginSaveProfile: (name: string) => boolean;
 	/** 上移 / 下移启用组合（工具栏「调整组合顺序」弹窗复用），返回是否移动成功 */
 	moveProfile?: (index: number, delta: -1 | 1) => boolean;
+	/** 按拖拽后的新顺序整体重排启用组合 */
+	setProfileOrder?: (order: PluginProfile[]) => boolean;
 	/** 当前已保存的启用组合 Profile 列表（读 settings.profiles 的便捷委托） */
 	profiles: PluginProfile[];
 	/** 中文生态插件 id 集合（plugin-chinese-ecosystem.json 人工清单） */
@@ -515,6 +517,8 @@ export function createViewContext(view: ChinesePluginMarketView): ViewContext {
 		// 值拷贝会持旧引用导致工具栏下拉看不到新组合（与 chineseEcoSet 同款修复）。
 		moveProfile: (index, delta) =>
 			(view.plugin as unknown as { moveProfile(i: number, d: -1 | 1): boolean }).moveProfile(index, delta),
+		setProfileOrder: (order) =>
+			(view.plugin as unknown as { setProfileOrder(o: PluginProfile[]): boolean }).setProfileOrder(order),
 		get profiles() { return view.plugin.settings.profiles; },
 		// 中文生态/系列清单是异步加载的（可能晚于视图创建）：用 getter 动态读，
 		// 避免值拷贝持有空 Set 导致筛选恒空（修复：视图先开时系列筛选为空）

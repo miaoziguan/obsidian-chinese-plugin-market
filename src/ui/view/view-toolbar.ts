@@ -13,6 +13,7 @@ import { renderFacetChips } from "@ui/components/facet-chips";
 import { setListState } from "@ui/dom/list-state";
 import { isAIMode, isKeywordMode, isLocalMode } from "@domain/search/search-mode";
 import { q } from "@ui/dom/dom";
+import { bindDragReorder } from "@ui/dom/drag-reorder";
 import { LAYOUT, SEARCH_MODES } from "@shared/constants";
 import { type SortBy } from "@domain/filter/sort";
 import type { ViewContext, ViewTab } from "@ui/view/view-context";
@@ -531,6 +532,21 @@ export function buildToolbar(ctx: ViewContext, state: ToolbarState): { searchInp
 					down.disabled = i === list.length - 1;
 					down.addEventListener("click", () => move(1));
 				}
+				// 自由拖拽排序：行 key 用当前下标，拖完映射为新的组合顺序
+				const rowEls = Array.from(contentEl.querySelectorAll<HTMLElement>(".pt-profile-sort-row"));
+				bindDragReorder(
+					() => rowEls.map((el, i) => ({ el, key: String(i) })),
+					(nextKeys) => {
+						const next = nextKeys.map((k) => list[Number(k)]);
+						if (ctx.setProfileOrder) {
+							if (ctx.setProfileOrder(next)) this.renderRows();
+							return;
+						}
+						list.splice(0, list.length, ...next);
+						ctx.saveSettings();
+						this.renderRows();
+					},
+				);
 				contentEl
 					.createEl("button", { text: ctx.t("profiles.sort.done"), cls: "mod-cta pt-profile-sort-done" })
 					.addEventListener("click", () => this.close());
