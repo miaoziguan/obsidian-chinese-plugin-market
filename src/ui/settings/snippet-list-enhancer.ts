@@ -424,7 +424,7 @@ export class SnippetListEnhancer {
 		}
 
 		this.filterBar.updateGroups(
-			listGroups(this.store.settings.cssGroups),
+			listGroups(this.store.settings.cssGroups, this.store.settings.cssGroupOrder),
 			countByGroup(collected, state),
 		);
 		this.filterBar.setCount(collected.length, "个片段");

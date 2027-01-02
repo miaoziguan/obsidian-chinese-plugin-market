@@ -13,6 +13,7 @@ vi.mock("@domain/manage/group", () => ({
 	addGroup: vi.fn(),
 	renameGroup: vi.fn(),
 	removeGroup: vi.fn(),
+	moveGroup: vi.fn(),
 	countMembersByGroup: vi.fn(() => ({})),
 	reassignMetaGroup: vi.fn((m: unknown) => m),
 	getGroupColor: vi.fn(),
@@ -23,13 +24,19 @@ function makeStore(initialGroups: Record<string, string> = {}, type: "css" | "pl
 		groups: Record<string, string>;
 		colors: Record<string, string>;
 		meta: Record<string, PluginMetaEntry>;
+		order: string[];
 	} = {
 		type,
 		groups: { ...initialGroups },
 		colors: {},
 		meta: {},
+		order: [],
 		getGroups: vi.fn(() => s.groups),
 		getGroupColors: vi.fn(() => s.colors),
+		getGroupOrder: vi.fn(() => s.order),
+		saveGroupOrder: vi.fn((o: string[]) => {
+			s.order = o;
+		}),
 		getMeta: vi.fn(() => s.meta),
 		saveGroups: vi.fn((g: Record<string, string>, c: Record<string, string>) => {
 			s.groups = g;

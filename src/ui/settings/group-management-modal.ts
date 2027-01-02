@@ -24,6 +24,7 @@ import {
 	addGroup,
 	renameGroup,
 	removeGroup,
+	moveGroup,
 	countMembersByGroup,
 	reassignMetaGroup,
 	getGroupColor,
@@ -105,7 +106,7 @@ export class GroupManagementModal extends Modal {
 		if (!this.listEl) return;
 		this.listEl.innerHTML = "";
 
-		const groups = listGroups(this.store.getGroups());
+		const groups = listGroups(this.store.getGroups(), this.store.getGroupOrder());
 		const custom = groups.filter((g) => !isBuiltinGroup(g.key));
 		if (custom.length === 0) {
 			this.listEl.appendChild(
@@ -122,12 +123,13 @@ export class GroupManagementModal extends Modal {
 		);
 
 		const counts = countMembersByGroup(this.store.getMeta());
-		for (const { key, name } of custom) {
-			this.renderRow(key, name, counts[key] ?? 0);
+		for (let i = 0; i < custom.length; i++) {
+			const { key, name } = custom[i];
+			this.renderRow(key, name, counts[key] ?? 0, i, custom.length);
 		}
 	}
 
-	private renderRow(key: string, name: string, count: number): void {
+	private renderRow(key: string, name: string, count: number, index: number, total: number): void {
 		if (!this.listEl) return;
 		const row = createDiv({ cls: "cpm-group-row setting-item" });
 		this.listEl.appendChild(row);
@@ -177,6 +179,18 @@ export class GroupManagementModal extends Modal {
 			}),
 		);
 
+		// 调整顺序（上移 / 下移）
+		new ExtraButtonComponent(controlEl)
+			.setIcon("arrow-up")
+			.setTooltip(pickLang("action.moveUp"))
+			.setDisabled(index === 0)
+			.onClick(() => this.moveGroup(key, -1));
+		new ExtraButtonComponent(controlEl)
+			.setIcon("arrow-down")
+			.setTooltip(pickLang("action.moveDown"))
+			.setDisabled(index === total - 1)
+			.onClick(() => this.moveGroup(key, 1));
+
 		// 重命名（内联编辑）
 		new ExtraButtonComponent(controlEl)
 			.setIcon("pencil")
@@ -188,6 +202,14 @@ export class GroupManagementModal extends Modal {
 			.setIcon("trash")
 			.setTooltip(pickLang("settings.manage.group.delete"))
 			.onClick(() => this.deleteGroup(key, name));
+	}
+
+	/** 上移 / 下移自定义分组（顺序即时落盘并重画） */
+	private moveGroup(key: string, delta: -1 | 1): void {
+		const next = moveGroup(this.store.getGroups(), this.store.getGroupOrder(), key, delta);
+		if (!next) return;
+		this.store.saveGroupOrder(next);
+		this.renderList();
 	}
 
 	// ── 内联重命名 ──

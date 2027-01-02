@@ -4,6 +4,7 @@ import {
 	Notice,
 	requestUrl,
 	Platform,
+	setIcon,
 	type App,
 	type SettingDefinitionItem,
 } from "obsidian";
@@ -222,6 +223,11 @@ export class TranslatorSettingTab extends PluginSettingTab {
 								updated: this.t("settings.prefs.sortBy.updated"),
 							},
 						},
+					},
+					{
+						name: this.t("settings.prefs.showRibbonIcon"),
+						desc: this.t("settings.prefs.showRibbonIcon.desc"),
+						control: { type: "toggle", key: "showRibbonIcon", defaultValue: true },
 					},
 					{
 						name: this.t("settings.prefs.nameDisplay"),
@@ -768,11 +774,26 @@ export class TranslatorSettingTab extends PluginSettingTab {
 							setting.settingEl.addClass("pt-setting-full-width");
 							if (setting.infoEl) setting.infoEl.addClass("pt-setting-info-hidden");
 							setting.controlEl.addClass("pt-setting-control-full");
-							// 预设列表：每行「名称 · N个 · 布局状态」+ 应用 + 绑定布局 + 删除
-							for (const p of list) {
+							// 预设列表：每行「名称 · N个 · 布局状态」+ 排序 + 应用 + 绑定布局 + 删除
+							for (let i = 0; i < list.length; i++) {
+								const p = list[i];
 								const row = setting.controlEl.createDiv({ cls: "pt-profile-row" });
 								const bound = p.layout ? this.t("settings.profiles.layoutBind") + " ✓" : "";
 								row.createSpan({ text: `${p.name}（${p.enabled.length}）${bound ? " · " + bound : ""}`, cls: "pt-profile-name" });
+								const moveUp = row.createEl("button", {
+									cls: "clickable-icon pt-profile-move",
+									attr: { type: "button", "aria-label": this.t("action.moveUp") },
+								});
+								setIcon(moveUp, "arrow-up");
+								moveUp.disabled = i === 0;
+								moveUp.addEventListener("click", () => this.moveProfile(i, -1));
+								const moveDown = row.createEl("button", {
+									cls: "clickable-icon pt-profile-move",
+									attr: { type: "button", "aria-label": this.t("action.moveDown") },
+								});
+								setIcon(moveDown, "arrow-down");
+								moveDown.disabled = i === list.length - 1;
+								moveDown.addEventListener("click", () => this.moveProfile(i, 1));
 								row.createEl("button", { text: this.t("settings.profiles.apply") }).addEventListener("click", () => {
 									void this.plugin.applyProfile(p);
 								});
@@ -1145,6 +1166,12 @@ export class TranslatorSettingTab extends PluginSettingTab {
 	}
 
 	/** 声明式控件读值：透传到 plugin.settings[key] */
+	/** 设置页启用组合排序：上移 / 下移后即时落盘并重画列表 */
+	private moveProfile(index: number, delta: -1 | 1): void {
+		if (!this.plugin.moveProfile(index, delta)) return;
+		this.update();
+	}
+
 	getControlValue(key: string): unknown {
 		return (this.plugin.settings as unknown as Record<string, unknown>)[key];
 	}
@@ -1216,6 +1243,9 @@ export class TranslatorSettingTab extends PluginSettingTab {
 		}
 		if (key === "useBilibili") {
 			this.plugin.translator.setUseBilibili(Boolean(value));
+		}
+		if (key === "showRibbonIcon") {
+			this.plugin.setRibbonIconVisible(Boolean(value));
 		}
 		if (key === "notifyInstalledUpdates") {
 			// 关闭更新提醒时立即清除 ribbon 红点；开启时由下次检测（或打开视图）重算

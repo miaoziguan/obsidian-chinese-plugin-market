@@ -484,6 +484,9 @@ export class Menu {
 		return this;
 	}
 	showAtMouseEvent(_evt: MouseEvent): void {}
+	onHide(): this {
+		return this;
+	}
 	showAtElement(_el: HTMLElement): void {}
 	showAtPosition(_pos: { x: number; y: number }): void {}
 }

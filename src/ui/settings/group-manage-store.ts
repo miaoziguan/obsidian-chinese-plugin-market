@@ -17,6 +17,10 @@ export interface GroupManageStore {
 	getGroups(): Record<string, string>;
 	/** 当前分组颜色表（key → 颜色值，无自定义色则缺省） */
 	getGroupColors(): Record<string, string>;
+	/** 当前自定义分组展示顺序（key 数组） */
+	getGroupOrder(): string[];
+	/** 保存自定义分组顺序（落盘 + 刷新增强页） */
+	saveGroupOrder(order: string[]): void;
 	/** 当前元数据（id → { group, remark }） */
 	getMeta(): Record<string, PluginMetaEntry>;
 	/** 保存分组表与颜色（落盘 + 刷新增强页） */

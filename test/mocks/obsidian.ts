@@ -129,6 +129,17 @@ export class Menu {
 	}
 
 	close(): void {}
+
+	private hideCallbacks: Array<() => void> = [];
+
+	onHide(cb: () => void): Menu {
+		this.hideCallbacks.push(cb);
+		return this;
+	}
+
+	hide(): void {
+		for (const cb of this.hideCallbacks) cb();
+	}
 }
 
 // 以下为设置页增强所需的 Obsidian 组件最小实现，供测试断言组件行为

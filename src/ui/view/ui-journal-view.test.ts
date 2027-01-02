@@ -83,7 +83,7 @@ describe("JournalView 元数据（27-45）", () => {
 		const { view } = makeView();
 		expect(view.getViewType()).toBe(JOURNAL_VIEW_TYPE);
 		expect(view.getDisplayText()).toBe("journal.footprint");
-		expect(view.getIcon()).toBe("list-ordered");
+		expect(view.getIcon()).toBe("map");
 	});
 });
 

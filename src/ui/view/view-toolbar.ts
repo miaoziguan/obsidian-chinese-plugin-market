@@ -396,10 +396,10 @@ export function buildToolbar(ctx: ViewContext, state: ToolbarState): { searchInp
 
 		// ── 我的足迹入口（常驻图标按钮 + 数量徽标；永远可点，0 条时引导去写评测） ──
 		const footprintBtn = actions.createEl("button", {
-			cls: "pt-btn clickable-icon pt-header-footprint",
+			cls: "pt-btn pt-header-footprint",
 			attr: { type: "button", "aria-label": ctx.t("journal.footprint") },
 		});
-		setIcon(footprintBtn, "list-ordered");
+		setIcon(footprintBtn, "map");
 		ctx.refreshJournalBadge = () => {
 			const reviewCount = ctx.journalEntryIds?.size ?? 0;
 			const unread = ctx.plugin.getJournalUnreadCount?.() ?? reviewCount;
@@ -482,6 +482,65 @@ export function buildToolbar(ctx: ViewContext, state: ToolbarState): { searchInp
 			}
 		}
 
+		/** 调整启用组合顺序：上移/下移即时生效并落盘 */
+		class ProfileSortModal extends Modal {
+			constructor(app: App) {
+				super(app);
+			}
+			onOpen(): void {
+				const { contentEl } = this;
+				contentEl.empty();
+				contentEl.addClass("pt-profile-sort-modal");
+				contentEl.createEl("h3", { text: ctx.t("profiles.sort.title") });
+				contentEl.createEl("p", { cls: "pt-save-as-desc", text: ctx.t("profiles.sort.desc") });
+				this.renderRows();
+			}
+			private renderRows(): void {
+				const { contentEl } = this;
+				contentEl.querySelectorAll(".pt-profile-sort-row, .pt-profile-sort-done").forEach((el) => el.remove());
+				const list = ctx.profiles;
+				for (let i = 0; i < list.length; i++) {
+					const p = list[i];
+					const row = contentEl.createDiv({ cls: "pt-profile-sort-row" });
+					row.createSpan({ cls: "pt-profile-sort-name", text: `${p.name}（${p.enabled.length}）` });
+					const move = (delta: -1 | 1): void => {
+						if (ctx.moveProfile) {
+							if (ctx.moveProfile(i, delta)) this.renderRows();
+							return;
+						}
+						const next = list.slice();
+						const to = i + delta;
+						if (to < 0 || to >= next.length) return;
+						[next[i], next[to]] = [next[to], next[i]];
+						list.splice(0, list.length, ...next);
+						ctx.saveSettings();
+						this.renderRows();
+					};
+					const up = row.createEl("button", {
+						cls: "clickable-icon",
+						attr: { type: "button", "aria-label": ctx.t("action.moveUp") },
+					});
+					setIcon(up, "arrow-up");
+					up.disabled = i === 0;
+					up.addEventListener("click", () => move(-1));
+					const down = row.createEl("button", {
+						cls: "clickable-icon",
+						attr: { type: "button", "aria-label": ctx.t("action.moveDown") },
+					});
+					setIcon(down, "arrow-down");
+					down.disabled = i === list.length - 1;
+					down.addEventListener("click", () => move(1));
+				}
+				contentEl
+					.createEl("button", { text: ctx.t("profiles.sort.done"), cls: "mod-cta pt-profile-sort-done" })
+					.addEventListener("click", () => this.close());
+			}
+			onClose(): void {
+				this.contentEl.empty();
+				ctx.scheduleRender(true);
+			}
+		}
+
 		const buildProfileMenu = (): Menu | null => {
 			const menu = new Menu();
 			// ① 应用区：每个 profile 一行，标注「当前生效」
@@ -521,6 +580,12 @@ export function buildToolbar(ctx: ViewContext, state: ToolbarState): { searchInp
 					.setTitle(ctx.t("profiles.saveAs.menu"))
 					.setIcon("save")
 					.onClick(() => new SaveAsModal(ctx.app).open())
+			);
+			menu.addItem((item) =>
+				item
+					.setTitle(ctx.t("profiles.sort.menu"))
+					.setIcon("arrow-up-down")
+					.onClick(() => new ProfileSortModal(ctx.app).open())
 			);
 			return menu;
 		};

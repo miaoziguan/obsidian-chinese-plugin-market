@@ -37,6 +37,9 @@ vi.mock("obsidian", async (importOriginal) => {
 		showAtMouseEvent(): this {
 			return this;
 		}
+		onHide(): this {
+			return this;
+		}
 	};
 	return { ...(await importOriginal<Record<string, unknown>>()), Menu: MenuMock };
 });

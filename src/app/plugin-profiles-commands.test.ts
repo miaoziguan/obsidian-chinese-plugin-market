@@ -248,6 +248,22 @@ describe("applyProfile / saveCurrentAsProfile / refreshProfileCommands：组合�
 		expect(plugin.settings.profiles[0]).toMatchObject({ enabled: [] });
 	});
 
+	it("moveProfile：上移/下移生效并落盘、刷新命令；越界返回 false", () => {
+		const { plugin, flushSaveSettings } = makePlugin({
+			settings: { profiles: [profile("A"), profile("B"), profile("C")] },
+		});
+		const refresh = vi.spyOn(plugin, "refreshProfileCommands");
+		expect(plugin.moveProfile(0, -1)).toBe(false);
+		expect(plugin.moveProfile(2, 1)).toBe(false);
+		expect(plugin.moveProfile(9, 1)).toBe(false);
+		expect(plugin.moveProfile(0, 1)).toBe(true);
+		expect(plugin.settings.profiles.map((p: PluginProfile) => p.name)).toEqual(["B", "A", "C"]);
+		expect(flushSaveSettings).toHaveBeenCalled();
+		expect(refresh).toHaveBeenCalled();
+		expect(plugin.moveProfile(2, -1)).toBe(true);
+		expect(plugin.settings.profiles.map((p: PluginProfile) => p.name)).toEqual(["B", "C", "A"]);
+	});
+
 	it("命令注册：每条预设一条 apply-profile-N，回调触发 applyProfile，且刷新前先移除旧命令", () => {
 		const { plugin, addCommand, removeCommand } = makePlugin();
 		const applyProfile = vi.fn(async () => {});

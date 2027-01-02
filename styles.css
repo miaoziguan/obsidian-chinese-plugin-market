@@ -1371,7 +1371,7 @@ button.pt-profile-dropdown:active { transform: scale(0.94); }
 .pt-insight-loading, .pt-insight-empty { font-style: italic; opacity: 0.7; }
 
 /* 主工具栏「我的足迹」图标按钮（阶段5） */
-.pt-header-footprint { margin-left: 6px; flex: 0 0 auto; position: relative; }
+.pt-header-footprint { flex: 0 0 auto; position: relative; }
 .pt-header-footprint[disabled] { opacity: 0.45; cursor: not-allowed; }
 .pt-header-footprint-badge {
 	position: absolute;
@@ -6718,6 +6718,29 @@ button.pt-card-install-btn--installed {
 .pt-profile-save-row button {
 	flex: none;
 	margin: 0;
+}
+/* 启用组合排序弹窗（工具栏「调整组合顺序…」） */
+.pt-profile-sort-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 0;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+.pt-profile-sort-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pt-profile-sort-row button {
+	flex: none;
+	margin: 0;
+}
+.pt-profile-sort-done {
+	margin-top: 12px;
+	width: 100%;
 }
 
 /* 设置页：鸣谢清单（硬编码贡献者，每行名字可点击跳 GitHub）

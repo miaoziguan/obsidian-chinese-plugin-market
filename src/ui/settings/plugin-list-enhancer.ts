@@ -389,7 +389,7 @@ export class PluginListEnhancer {
 		}
 
 		this.filterBar.updateGroups(
-			listGroups(this.store.settings.pluginGroups),
+			listGroups(this.store.settings.pluginGroups, this.store.settings.pluginGroupOrder),
 			countByGroup(collected, state)
 		);
 		this.filterBar.setCount(collected.length);

@@ -102,8 +102,9 @@ describe("分组/管理 store 工厂（1728-1581）", () => {
 		});
 
 		// 译文完成后合并刷新一次列表
-		await new Promise((r) => window.setTimeout(r, 120));
-		expect((plugin as AnyPlugin).settingsIntegration.requestNameTranslationRefresh).toHaveBeenCalledTimes(1);
+		await vi.waitFor(() => {
+			expect((plugin as AnyPlugin).settingsIntegration.requestNameTranslationRefresh).toHaveBeenCalledTimes(1);
+		}, { timeout: 2000 });
 	});
 
 	it("cachedTranslatedName：译名与原名相同视为无译名（避免并列模式重复显示）", () => {
@@ -138,12 +139,13 @@ describe("分组/管理 store 工厂（1728-1581）", () => {
 		store.requestTranslatedName("fail1");
 		store.requestTranslatedName("fail1"); // 失败记忆去重
 		store.requestTranslatedName("fail2");
-		await new Promise((r) => window.setTimeout(r, 120));
+		await vi.waitFor(() => {
+			expect((plugin as AnyPlugin).settingsIntegration.requestNameTranslationRefresh).toHaveBeenCalledTimes(1);
+		}, { timeout: 2000 });
 		expect(translatePlugin).toHaveBeenCalledTimes(2);
 		expect(translatePlugin.mock.calls[1][0]).toEqual({
 			id: "fail2", name: "fail2", description: "", author: "",
 		});
-		expect((plugin as AnyPlugin).settingsIntegration.requestNameTranslationRefresh).toHaveBeenCalledTimes(1);
 	});
 
 	it("cachedTranslatedName / originalName 覆盖无缓存、original、空译名、原名缺失", () => {

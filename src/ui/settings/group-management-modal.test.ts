@@ -13,16 +13,22 @@ function createStore(
 		groups?: Record<string, string>;
 		colors?: Record<string, string>;
 		meta?: Record<string, PluginMetaEntry>;
+		order?: string[];
 	} = {},
 ) {
 	let groups = initial.groups ?? { all: "全部", other: "其他" };
 	let colors = initial.colors ?? {};
 	let meta = initial.meta ?? {};
+	let order = initial.order ?? [];
 	const store: GroupManageStore = {
 		type: "plugin",
 		getGroups: () => groups,
 		getGroupColors: () => colors,
 		getMeta: () => meta,
+		getGroupOrder: () => order,
+		saveGroupOrder: (next) => {
+			order = next;
+		},
 		saveGroups: (g, c) => {
 			groups = g;
 			colors = c;
@@ -32,7 +38,7 @@ function createStore(
 			meta = m;
 		},
 	};
-	return { store, snapshot: () => ({ groups, colors, meta }) };
+	return { store, snapshot: () => ({ groups, colors, meta, order }) };
 }
 
 function openWith(store: GroupManageStore): GroupManagementModal {
@@ -94,6 +100,29 @@ describe("GroupManagementModal", () => {
 		expect(Object.keys(snapshot().groups)).not.toContain("1");
 		expect(snapshot().meta["some-plugin"]?.group).toBe("other");
 		expect(Object.keys(snapshot().colors)).not.toContain("1");
+	});
+
+	it("分组行带上下移按钮：移动后顺序落盘并重画（首行禁用上移、末行禁用下移）", () => {
+		const { store, snapshot } = createStore({
+			groups: { all: "全部", other: "其他", "1": "外观", "2": "数据", "3": "写作" },
+		});
+		const modal = openWith(store);
+		const rows = () => Array.from(modal.contentEl.querySelectorAll(".cpm-group-row"));
+		const btn = (row: Element, label: string) =>
+			row.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement;
+		const names = () => rows().map((r) => r.querySelector(".setting-item-name")?.textContent?.trim());
+		expect(names()).toEqual(["外观", "数据", "写作"]);
+		// 首行上移禁用、末行下移禁用
+		expect(btn(rows()[0], "上移").disabled).toBe(true);
+		expect(btn(rows()[2], "下移").disabled).toBe(true);
+		// 把「外观」下移一格
+		btn(rows()[0], "下移").click();
+		expect(names()).toEqual(["数据", "外观", "写作"]);
+		expect(snapshot().order).toEqual(["2", "1", "3"]);
+		// 再把「写作」上移一格
+		btn(rows()[2], "上移").click();
+		expect(names()).toEqual(["数据", "写作", "外观"]);
+		expect(snapshot().order).toEqual(["2", "3", "1"]);
 	});
 
 	it("空名不写入 store", () => {

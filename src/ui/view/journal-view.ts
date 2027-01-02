@@ -42,7 +42,7 @@ export class JournalView extends ItemView {
 	}
 
 	getIcon(): string {
-		return "list-ordered";
+		return "map";
 	}
 
 	async onOpen(): Promise<void> {

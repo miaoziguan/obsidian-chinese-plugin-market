@@ -72,7 +72,7 @@ export class CssSnippetSettingsList {
 		});
 		this.filterBar.mount(parent);
 		this.filterBar.restore(this.store.settings.cssFilterState);
-		this.filterBar.updateGroups(listGroups(this.store.settings.cssGroups), {});
+		this.filterBar.updateGroups(listGroups(this.store.settings.cssGroups, this.store.settings.cssGroupOrder), {});
 	}
 
 	// ── 行列表 ──
@@ -123,7 +123,7 @@ export class CssSnippetSettingsList {
 		}
 
 		this.filterBar.updateGroups(
-			listGroups(this.store.settings.cssGroups),
+			listGroups(this.store.settings.cssGroups, this.store.settings.cssGroupOrder),
 			countByGroup(
 				rows.map((r) => r.row),
 				state,

@@ -27,6 +27,8 @@ export interface ManageSettings {
 	pluginGroups: Record<string, string>;
 	/** 分组 key → 自定义颜色（CSS 颜色串）；缺失则用默认色 */
 	pluginGroupColors: Record<string, string>;
+	/** 自定义分组的展示顺序（key 数组；缺失时回退创建顺序） */
+	pluginGroupOrder?: string[];
 	/** 插件 id → 管理元数据 */
 	pluginMeta: Record<string, PluginMetaEntry>;
 	/** 筛选状态（搜索词 / 分组 / 启用状态），关闭设置页后恢复现场 */
@@ -34,6 +36,8 @@ export interface ManageSettings {
 	/** CSS 片段分组表（名称 + 颜色），与插件分组体系独立 */
 	cssGroups: Record<string, string>;
 	cssGroupColors: Record<string, string>;
+	/** CSS 自定义分组的展示顺序（key 数组；缺失时回退创建顺序） */
+	cssGroupOrder?: string[];
 	/** CSS 片段文件名（去 .css 后缀）→ 管理元数据（分组 / 备注） */
 	cssMeta: Record<string, PluginMetaEntry>;
 	/** CSS 片段筛选状态（恢复现场） */

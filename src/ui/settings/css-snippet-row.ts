@@ -158,7 +158,7 @@ function openGroupMenu(
 ): void {
 	try {
 		const menu = new Menu();
-		for (const { key, name } of listGroups(store.settings.cssGroups)) {
+		for (const { key, name } of listGroups(store.settings.cssGroups, store.settings.cssGroupOrder)) {
 			if (key === GROUP_ALL) continue;
 			menu.addItem((item) =>
 				item

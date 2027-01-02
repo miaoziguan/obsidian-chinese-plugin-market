@@ -710,6 +710,11 @@ export const STRINGS = {
 	"settings.profiles.apply": { zh: "应用" },
 	"settings.profiles.delete": { zh: "删除" },
 
+	"settings.prefs.showRibbonIcon": { zh: "显示左侧栏图标" },
+	"settings.prefs.showRibbonIcon.desc": {
+		zh: "关闭后隐藏侧栏的「插件搜索」图标，搜索、直链安装与设置仍可从命令面板进入。",
+	},
+
 	// 鸣谢清单（硬编码常量 src/shared/contributors.ts）
 	"settings.thanks": { zh: "鸣谢" },
 	"settings.thanks.desc": {
@@ -732,6 +737,7 @@ export const STRINGS = {
 	"settings.profiles.exists": { zh: "已存在同名预设「{name}」，已覆盖" },
 	"command.applyProfile.prefix": { zh: "应用组合" },
 	"ribbon.applyProfile": { zh: "应用 {name}" },
+	"ribbon.settings": { zh: "设置" },
 
 	// 视图工具栏「启用组合」下拉增强
 	"profiles.empty": { zh: "暂无组合预设，可在设置 → 插件启用组合中保存当前启用集" },
@@ -740,6 +746,10 @@ export const STRINGS = {
 	"profiles.saveAs.title": { zh: "另存为启用组合" },
 	"profiles.saveAs.desc": { zh: "把当前启用的插件集合存为命名预设，便于一键切换场景。" },
 	"profiles.saveAs.menu": { zh: "另存为当前启用集…" },
+	"profiles.sort.menu": { zh: "调整组合顺序…" },
+	"profiles.sort.title": { zh: "调整组合顺序" },
+	"profiles.sort.desc": { zh: "调整顺序后立即生效，工具栏、侧栏菜单与命令面板都会按新顺序显示。" },
+	"profiles.sort.done": { zh: "完成" },
 	"action.cancel": { zh: "取消" },
 
 	// 直链安装（ribbon 菜单「从直链安装插件」）
@@ -1066,6 +1076,8 @@ export const STRINGS = {
 	"manage.group.total": { zh: "当前共有 {count} 个分组" },
 	"manage.group.added": { zh: "已添加分组「{name}」" },
 	"manage.group.renamed": { zh: "已重命名分组为「{name}」" },
+	"action.moveUp": { zh: "上移" },
+	"action.moveDown": { zh: "下移" },
 	"manage.groups.open": { zh: "管理分组" },
 	// CSS 片段管理页（主视图独立 Tab）
 	"view.tab.css": { zh: "CSS 片段" },

@@ -62,6 +62,7 @@ function makeView(over: Record<string, unknown> = {}): ViewMock {
 		saveVectorIndex: vi.fn(),
 		applyProfile: vi.fn(),
 		saveCurrentAsProfile: vi.fn(() => true),
+		moveProfile: vi.fn(() => true),
 		saveSettings: vi.fn(),
 		flushSaveSettings: vi.fn(),
 		saveTranslatorData: vi.fn(),

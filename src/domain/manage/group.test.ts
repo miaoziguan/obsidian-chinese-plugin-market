@@ -5,7 +5,9 @@ import {
 	createDefaultManageSettings,
 	isBuiltinGroup,
 	listGroups,
+	moveGroup,
 	nextGroupKey,
+	normalizeGroupOrder,
 	normalizeManageSettings,
 	removeGroup,
 	renameGroup,
@@ -204,5 +206,42 @@ describe("countMembersByGroup", () => {
 	it("空元数据仅全部为 0", () => {
 		const counts = countMembersByGroup({});
 		expect(counts[GROUP_ALL]).toBe(0);
+	});
+});
+
+describe("分组排序", () => {
+	const groups = { all: "全部", other: "其他", "1": "外观", "2": "数据", "3": "写作" };
+
+	it("listGroups 按 order 排序，未列出的分组按创建顺序追加在后面", () => {
+		expect(listGroups(groups, ["3", "1", "2"]).map((g) => g.name)).toEqual(["全部", "写作", "外观", "数据", "其他"]);
+		expect(listGroups(groups, ["3"]).map((g) => g.name)).toEqual(["全部", "写作", "外观", "数据", "其他"]);
+		expect(listGroups(groups).map((g) => g.name)).toEqual(["全部", "外观", "数据", "写作", "其他"]);
+	});
+
+	it("normalizeGroupOrder 过滤失效/内置 key 并去重，补齐缺失分组", () => {
+		expect(normalizeGroupOrder(groups, ["3", "all", "3", "gone", "1"])).toEqual(["3", "1", "2"]);
+		expect(normalizeGroupOrder(groups, "not-array")).toEqual(["1", "2", "3"]);
+		expect(normalizeGroupOrder(groups, undefined)).toEqual(["1", "2", "3"]);
+	});
+
+	it("moveGroup 上移/下移邻格，越界或内置返回 null", () => {
+		expect(moveGroup(groups, undefined, "2", -1)).toEqual(["2", "1", "3"]);
+		expect(moveGroup(groups, ["3", "1", "2"], "3", 1)).toEqual(["1", "3", "2"]);
+		expect(moveGroup(groups, ["3", "1", "2"], "3", -1)).toBeNull();
+		expect(moveGroup(groups, ["3", "1", "2"], "2", 1)).toBeNull();
+		expect(moveGroup(groups, undefined, "all", 1)).toBeNull();
+		expect(moveGroup(groups, undefined, "missing", 1)).toBeNull();
+	});
+
+	it("normalizeManageSettings 保留合法顺序字段", () => {
+		const normalized = normalizeManageSettings({
+			...createDefaultManageSettings(),
+			pluginGroups: groups,
+			pluginGroupOrder: ["3", "2", "1", "all", "ghost"],
+			cssGroups: groups,
+			cssGroupOrder: ["2", "1", "3"],
+		});
+		expect(normalized.pluginGroupOrder).toEqual(["3", "2", "1"]);
+		expect(normalized.cssGroupOrder).toEqual(["2", "1", "3"]);
 	});
 });

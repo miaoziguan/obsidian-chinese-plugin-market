@@ -429,6 +429,10 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	}
 	/** 左侧栏 ribbon 图标元素（用于更新提醒红点标记） */
 	ribbonEl: HTMLElement | null = null;
+	/** 当前打开的侧栏聚合菜单（再次点击图标时收起而非重开） */
+	private ribbonMenu: Menu | null = null;
+	/** 按下图标时菜单是否仍开着（Obsidian 会在按下时先关菜单，click 再触发本回调） */
+	private ribbonClickWhileOpen = false;
 	/** 中文生态插件 id 集合（plugin-chinese-ecosystem.json，人工精修清单；算法判定在 chinese-ecosystem.ts） */
 	chineseEcoSet: Set<string> = new Set();
 	/** 竹林中国系列插件 id 集合（plugin-bamboo-series.json，开发者自维护清单） */
@@ -513,11 +517,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	 * 因权限/路径等问题读取失败，首页「官方推荐」区依然可用（种子为羽鳞君插件）。
 	 */
 	static readonly FALLBACK_RECOMMENDED_IDS: string[] = [
-		"atomic-notes-extractor",
 		"bamboo-immortals",
-		"bamboo-walking",
 	];
-	static readonly FALLBACK_RECOMMENDED_TITLE = "羽鳞君出品";
+	static readonly FALLBACK_RECOMMENDED_TITLE = "羽鳞君代表作";
 	/** 官方推荐插件 id 集合（供视图打标与过滤） */
 	getRecommendedIds(): Set<string> {
 		return this.recommendedIds;
@@ -739,9 +741,9 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		// 有 profile 时额外加「应用组合：xxx」一键切换项）。无 profile 用户也
 		// 能直达「启用组合管理」创建第一个组合，故不再按 profile 数量分流——
 		// 此前分流导致无 profile 用户看不到「从直链安装」「启用组合管理」入口。
-		this.ribbonEl = this.addRibbonIcon("languages", "插件搜索", (ev: MouseEvent) => {
-			this.showRibbonMenu(ev);
-		});
+		if (this.settings.showRibbonIcon !== false) {
+			this.ribbonEl = this.createRibbonIcon();
+		}
 		// 命令：插件启用组合（P0：命令面板每条 profile 一条命令）
 		this.refreshProfileCommands();
 
@@ -1294,6 +1296,56 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		}
 	}
 
+	/** 注册侧栏图标并监听 pointerdown：记录「按下时菜单是否开着」，供再次点击时收起而非重开 */
+	private createRibbonIcon(): HTMLElement {
+		const el = this.addRibbonIcon("languages", "插件搜索", (ev: MouseEvent) => {
+			this.showRibbonMenu(ev);
+		});
+		this.bindRibbonToggle(el);
+		return el;
+	}
+
+	/** 绑定侧栏图标按下监听（幂等；重新显示已有按钮元素时补绑） */
+	private bindRibbonToggle(el: HTMLElement): void {
+		if (el.dataset.ptRibbonToggleBound === "1") return;
+		el.dataset.ptRibbonToggleBound = "1";
+		el.addEventListener("pointerdown", () => {
+			this.ribbonClickWhileOpen = this.ribbonMenu !== null;
+		});
+	}
+
+	/**
+	 * 即时显示/隐藏左侧栏「插件搜索」图标（设置页开关联动）。
+	 * 复用 Obsidian 原生 ribbon 的 hidden 标记并触发保存，与右键侧栏空白处的
+	 * 原生显隐列表保持同一份状态，重载后依然生效。
+	 */
+	setRibbonIconVisible(visible: boolean): void {
+		const id = `${this.manifest.id}:插件搜索`;
+		const ribbon = (this.app.workspace as unknown as {
+			leftRibbon?: {
+				items?: Array<{ id: string; hidden: boolean; buttonEl?: HTMLElement }>;
+				onChange?: (shouldSave: boolean) => void;
+			};
+		}).leftRibbon;
+		const item = ribbon?.items?.find((i) => i.id === id);
+		if (!visible) {
+			if (item && ribbon?.onChange) {
+				item.hidden = true;
+				ribbon.onChange(true);
+			}
+			this.ribbonEl = null;
+			return;
+		}
+		if (item?.buttonEl && ribbon?.onChange) {
+			item.hidden = false;
+			ribbon.onChange(true);
+			this.bindRibbonToggle(item.buttonEl);
+			this.ribbonEl = item.buttonEl;
+		} else {
+			this.ribbonEl = this.createRibbonIcon();
+		}
+	}
+
 	/**
 	 * 应用一个启用组合 Profile（命令面板 / ribbon 菜单 / 设置页共用）。
 	 * 视图开着则用 ctx 包装版（应用后即时刷新卡片），否则走底层落盘+内存。
@@ -1349,6 +1401,18 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		return overwritten;
 	}
 
+	/** 上移 / 下移启用组合预设；越界返回 false。顺序即时落盘并刷新命令注册。 */
+	moveProfile(index: number, delta: -1 | 1): boolean {
+		const list = this.settings.profiles.slice();
+		const to = index + delta;
+		if (index < 0 || index >= list.length || to < 0 || to >= list.length) return false;
+		[list[index], list[to]] = [list[to], list[index]];
+		this.settings.profiles = list;
+		void this.flushSaveSettings();
+		this.refreshProfileCommands();
+		return true;
+	}
+
 	/**
 	 * 同步注册「应用组合」命令（P0）：每条 profile 生成一条 `apply-profile-{index}` 命令。
 	 * profile 增删后由设置页调用刷新；重复注册前先 removeCommand 旧 id。
@@ -1386,7 +1450,15 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 	}
 
 	private showRibbonMenu(ev: MouseEvent): void {
+		// 再次点击图标：Obsidian 已在 pointerdown 时关掉旧菜单，这里只需不再重开，实现「点一下收起」
+		if (this.ribbonClickWhileOpen) {
+			this.ribbonClickWhileOpen = false;
+			return;
+		}
 		const menu = new Menu();
+		menu.onHide(() => {
+			if (this.ribbonMenu === menu) this.ribbonMenu = null;
+		});
 		const t = makeT();
 		menu.addItem((item) =>
 			item
@@ -1432,14 +1504,25 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 		menu.addSeparator();
 		menu.addItem((item) =>
 			item
-				.setTitle(t("settings.profiles"))
+				.setTitle(t("ribbon.settings"))
 				.setIcon("gear")
 				.onClick(() => {
 					// 打开 Obsidian 设置并定位到本插件设置页（半官方内部 API，失败则静默）
-					(this.app as unknown as { setting?: { open(): unknown } }).setting?.open?.();
+					const setting = (
+						this.app as unknown as {
+							setting?: { open(): unknown; openTabById?(id: string): unknown };
+						}
+					).setting;
+					setting?.open?.();
+					try {
+						setting?.openTabById?.(this.manifest.id);
+					} catch {
+						// 半官方 API 差异时保留已打开的设置窗口，不打断用户
+					}
 				})
 		);
 		menu.showAtMouseEvent(ev);
+		this.ribbonMenu = menu;
 	}
 	/** 已注册的 profile 命令 id（refreshProfileCommands 刷新时移除） */
 	private profileCommandIds: string[] = [];
@@ -1740,6 +1823,12 @@ export default class ChinesePluginMarketPlugin extends Plugin {
 			saveGroups: (groups, colors) => {
 				settings[`${prefix}Groups`] = groups;
 				settings[`${prefix}GroupColors`] = colors;
+				void this.flushSaveSettings();
+				this.settingsIntegration?.requestRefresh();
+			},
+			getGroupOrder: () => settings[`${prefix}GroupOrder`] ?? [],
+			saveGroupOrder: (order) => {
+				settings[`${prefix}GroupOrder`] = order;
 				void this.flushSaveSettings();
 				this.settingsIntegration?.requestRefresh();
 			},

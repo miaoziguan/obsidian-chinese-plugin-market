@@ -153,6 +153,8 @@ export interface ChinesePluginMarketSettings {
 	 * - both：原名不动，译名以浅灰小字并列附在原名后（原生已安装插件列表同样显示译名）
 	 */
 	nameDisplay: NameDisplayMode;
+	/** 是否显示左侧栏「插件搜索」图标（关闭后仍可从命令面板使用全部功能） */
+	showRibbonIcon: boolean;
 	/** 内部标记：已把旧默认「中文译名优先」一次性迁移到「原名 + 译名并列」（不再重复迁移） */
 	nameDisplayBothDefaultApplied?: boolean;
 	/** 插件启用组合预设（Profile）：命名快照，一键应用切换启用集。不碰自身。 */
@@ -248,6 +250,7 @@ export const DEFAULT_SETTINGS: ChinesePluginMarketSettings = {
 	trendKeepDays: 90,
 	notifyInstalledUpdates: true,
 	nameDisplay: "both",
+	showRibbonIcon: true,
 	nameDisplayBothDefaultApplied: false,
 	profiles: [],
 	translateSettingsEnabled: false,

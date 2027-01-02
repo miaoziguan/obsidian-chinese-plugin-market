@@ -25,14 +25,22 @@ function makePlugin(profiles: PluginProfile[] = []) {
 	const applyProfile = vi.fn(async () => {});
 	const recordBetaInstall = vi.fn();
 	const settingOpen = vi.fn();
+	const settingOpenTabById = vi.fn();
+	const onChange = vi.fn();
+	const buttonEl = document.createElement("div");
+	const ribbonItem = { id: "chinese-plugin-market:插件搜索", hidden: false, buttonEl };
+	const leftRibbon = { items: [ribbonItem], onChange };
+	const addRibbonIcon = vi.fn(() => buttonEl);
 	Object.assign(plugin, {
+		manifest: { id: "chinese-plugin-market" },
 		settings: { profiles },
 		openTranslatorView,
 		applyProfile,
 		recordBetaInstall,
-		app: { setting: { open: settingOpen } },
+		addRibbonIcon,
+		app: { setting: { open: settingOpen, openTabById: settingOpenTabById }, workspace: { leftRibbon } },
 	});
-	return { plugin, openTranslatorView, applyProfile, recordBetaInstall, settingOpen };
+	return { plugin, openTranslatorView, applyProfile, recordBetaInstall, settingOpen, settingOpenTabById, leftRibbon, ribbonItem, onChange, addRibbonIcon, buttonEl };
 }
 
 const showMenu = (plugin: unknown) =>
@@ -49,7 +57,7 @@ describe("showRibbonMenu：结构与顺序", () => {
 		showMenu(plugin);
 
 		const titles = Menu.lastShown!.items.map((i) => i.title);
-		expect(titles).toEqual([t("app.search"), t("directInstall.menu"), t("beta.title.theme"), t("settings.profiles")]);
+		expect(titles).toEqual([t("app.search"), t("directInstall.menu"), t("beta.title.theme"), t("ribbon.settings")]);
 	});
 
 	it("有组合时在搜索与直装之间插入组合项", () => {
@@ -101,13 +109,14 @@ describe("showRibbonMenu：动作路由", () => {
 		expect(applyProfile).toHaveBeenCalledWith(profiles[1]);
 	});
 
-	it("「设置」跳转到插件设置页（内部 API 缺失时静默）", () => {
-		const { plugin, settingOpen } = makePlugin();
+	it("「设置」跳转到本插件设置页（内部 API 缺失时静默）", () => {
+		const { plugin, settingOpen, settingOpenTabById } = makePlugin();
 		showMenu(plugin);
 
-		findByTitle(t("settings.profiles"))!.cb!();
+		findByTitle(t("ribbon.settings"))!.cb!();
 
 		expect(settingOpen).toHaveBeenCalled();
+		expect(settingOpenTabById).toHaveBeenCalledWith("chinese-plugin-market");
 	});
 
 	it("app.setting 不存在时点击设置不抛错（半官方 API 可能缺失）", () => {
@@ -115,7 +124,48 @@ describe("showRibbonMenu：动作路由", () => {
 		Object.assign(plugin, { app: {} });
 		showMenu(plugin);
 
-		expect(() => findByTitle(t("settings.profiles"))!.cb!()).not.toThrow();
+		expect(() => findByTitle(t("ribbon.settings"))!.cb!()).not.toThrow();
+	});
+
+	it("再次点击侧栏图标收起菜单而非重开（pointerdown 时 Obsidian 已关闭旧菜单）", () => {
+		const { plugin } = makePlugin();
+		const p = plugin as unknown as {
+			createRibbonIcon(): HTMLElement;
+			showRibbonMenu(ev: MouseEvent): void;
+		};
+		const el = p.createRibbonIcon();
+		p.showRibbonMenu({} as MouseEvent);
+		const first = Menu.lastShown;
+		expect(first).not.toBeNull();
+		// 模拟第二次点击：先 pointerdown（此时菜单还开着），随后 Obsidian 关闭菜单，最后 click 回调
+		el.dispatchEvent(new MouseEvent("pointerdown"));
+		first!.hide();
+		p.showRibbonMenu({} as MouseEvent);
+		expect(Menu.lastShown).toBe(first);
+		// 菜单关闭后再点一次可正常重新打开
+		p.showRibbonMenu({} as MouseEvent);
+		expect(Menu.lastShown).not.toBe(first);
+	});
+
+	it("setRibbonIconVisible：关闭/开启共享原生 hidden 状态并即时保存", () => {
+		const { plugin, ribbonItem, onChange, addRibbonIcon, buttonEl } = makePlugin();
+		(plugin as unknown as { setRibbonIconVisible(v: boolean): void }).setRibbonIconVisible(false);
+		expect(ribbonItem.hidden).toBe(true);
+		expect(onChange).toHaveBeenCalledWith(true);
+		expect((plugin as unknown as { ribbonEl: unknown }).ribbonEl).toBeNull();
+		(plugin as unknown as { setRibbonIconVisible(v: boolean): void }).setRibbonIconVisible(true);
+		expect(ribbonItem.hidden).toBe(false);
+		expect(addRibbonIcon).not.toHaveBeenCalled();
+		expect((plugin as unknown as { ribbonEl: unknown }).ribbonEl).toBe(buttonEl);
+		expect(onChange).toHaveBeenCalledTimes(2);
+	});
+
+	it("setRibbonIconVisible：ribbon 条目缺失时重新注册图标", () => {
+		const { plugin, leftRibbon, addRibbonIcon, buttonEl } = makePlugin();
+		leftRibbon.items = [];
+		(plugin as unknown as { setRibbonIconVisible(v: boolean): void }).setRibbonIconVisible(true);
+		expect(addRibbonIcon).toHaveBeenCalledWith("languages", "插件搜索", expect.any(Function));
+		expect((plugin as unknown as { ribbonEl: unknown }).ribbonEl).toBe(buttonEl);
 	});
 
 	it("直装项存在且绑定了点击回调（点击会弹直装模态，这里不断言其内部）", () => {

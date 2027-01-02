@@ -166,16 +166,51 @@ describe("buildToolbar：事件处理器与模式切换", () => {
 		const profileBtn = ctx.contentEl.querySelector<HTMLElement>(".pt-profile-dropdown")!;
 		click(profileBtn);
 		const menu = lastMenu();
-		// 两个预设 + 另存为
-		expect(menu.items.length).toBe(3);
+		// 两个预设 + 另存为 + 调整组合顺序
+		expect(menu.items.length).toBe(4);
 		expect(menu.items[0].title).toContain("A");
 		expect(menu.items[0].title).toContain("（1）");
 		expect(menu.items[2].title).toBe("profiles.saveAs.menu"); // 另存为项存在
+		expect(menu.items[3].title).toBe("profiles.sort.menu"); // 排序入口存在
 		// 点击第二个预设（非当前组合）→ 触发 applyProfile + scheduleRender
 		menu.items[1].cb!();
 		for (let i = 0; i < 5; i++) await Promise.resolve();
 		expect(ctx.applyProfile).toHaveBeenCalled();
 		expect(ctx.scheduleRender).toHaveBeenCalledWith(true);
+	});
+
+	it("组合预设排序：菜单「调整组合顺序…」弹窗上移/下移即时生效并落盘", () => {
+		const profiles = [
+			{ name: "A", enabled: [] },
+			{ name: "B", enabled: [] },
+			{ name: "C", enabled: [] },
+		];
+		const { ctx } = makeCtx({ profiles: profiles as never });
+		buildToolbar(ctx, { suppressResizeMeasure: false, advancedAnimTimer: 0 });
+		click(ctx.contentEl.querySelector(".pt-profile-dropdown")!);
+		const menu = lastMenu();
+		expect(menu.items.at(-1)!.title).toBe("profiles.sort.menu");
+		menu.items.at(-1)!.cb!();
+		const modal = document.body.querySelector(".pt-profile-sort-modal")!;
+		expect(modal).not.toBeNull();
+		const rows = () => Array.from(modal.querySelectorAll(".pt-profile-sort-row"));
+		const btn = (row: Element, label: string) =>
+			row.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement;
+		expect(rows().map((r) => r.querySelector(".pt-profile-sort-name")?.textContent)).toEqual([
+			"A（0）", "B（0）", "C（0）",
+		]);
+		expect(btn(rows()[0], "action.moveUp").disabled).toBe(true);
+		expect(btn(rows()[2], "action.moveDown").disabled).toBe(true);
+		// 把 A 下移一格 → 顺序变为 B, A, C 并落盘
+		btn(rows()[0], "action.moveDown").click();
+		expect(ctx.profiles.map((p) => p.name)).toEqual(["B", "A", "C"]);
+		expect(ctx.saveSettings).toHaveBeenCalled();
+		expect(rows().map((r) => r.querySelector(".pt-profile-sort-name")?.textContent)).toEqual([
+			"B（0）", "A（0）", "C（0）",
+		]);
+		// 再把 C 上移一格
+		btn(rows()[2], "action.moveUp").click();
+		expect(ctx.profiles.map((p) => p.name)).toEqual(["B", "C", "A"]);
 	});
 
 	it("组合预设菜单：已是当前组合时不重复切换（弹「当前生效」提示）", () => {
